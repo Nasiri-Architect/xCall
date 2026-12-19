@@ -64,12 +64,10 @@ jobs:
           echo "tag=v${RAW_VER}" >> "$GITHUB_OUTPUT"
 
   test-and-build:
-    name: Test and Build (${{ matrix.goarch }})
+    name: Test and Build (linux/amd64)
     needs: resolve-version
     runs-on: ubuntu-latest
-    strategy:
-      matrix:
-        goarch: [amd64, arm64]
+    timeout-minutes: 15
 
     steps:
       - name: Checkout repository
@@ -78,7 +76,7 @@ jobs:
       - name: Setup Go
         uses: actions/setup-go@v5
         with:
-          go-version: "1.23"
+          go-version: "1.26.0"
           cache: false
 
       - name: Ensure embedded Vazirmatn font files exist
@@ -103,22 +101,21 @@ jobs:
         run: go mod tidy
 
       - name: Run go vet and automated tests
-        if: matrix.goarch == 'amd64'
         working-directory: ${{ needs.resolve-version.outputs.workdir }}
         run: |
           go vet ./...
           CGO_ENABLED=0 go test -count=1 ./...
 
-      - name: Build static Linux binary and release package
+      - name: Build static Linux amd64 binary and release package
         env:
           CGO_ENABLED: "0"
           GOOS: linux
-          GOARCH: ${{ matrix.goarch }}
+          GOARCH: amd64
           VERSION: ${{ needs.resolve-version.outputs.ver }}
           WORKDIR: ${{ needs.resolve-version.outputs.workdir }}
         run: |
-          OUT_DIR="${GITHUB_WORKSPACE}/release-out-${{ matrix.goarch }}"
-          BIN_NAME="RelayServer-${VERSION}-Linux-${{ matrix.goarch }}"
+          OUT_DIR="${GITHUB_WORKSPACE}/release-out-amd64"
+          BIN_NAME="RelayServer-${VERSION}-Linux-amd64"
           ARCHIVE_NAME="${BIN_NAME}.tar.gz"
           PKG_DIR="$(mktemp -d)"
 
@@ -140,8 +137,8 @@ jobs:
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: relayserver-linux-${{ matrix.goarch }}
-          path: release-out-${{ matrix.goarch }}/*
+          name: relayserver-linux-amd64
+          path: release-out-amd64/*
 
   release:
     name: Publish GitHub Release
@@ -153,11 +150,11 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Download all artifacts
+      - name: Download build artifacts
         uses: actions/download-artifact@v4
         with:
+          name: relayserver-linux-amd64
           path: artifacts
-          merge-multiple: true
 
       - name: List release assets
         run: ls -lh artifacts
