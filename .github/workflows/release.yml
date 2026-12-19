@@ -21,13 +21,11 @@ permissions:
   contents: write
 
 jobs:
-  resolve-version:
-    name: Resolve Version and Layout
+  build-and-release:
+    name: Build, Test, and Publish Release (linux/amd64)
     runs-on: ubuntu-latest
-    outputs:
-      ver: ${{ steps.meta.outputs.ver }}
-      tag: ${{ steps.meta.outputs.tag }}
-      workdir: ${{ steps.meta.outputs.workdir }}
+    timeout-minutes: 15
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -63,16 +61,6 @@ jobs:
           echo "ver=${RAW_VER}" >> "$GITHUB_OUTPUT"
           echo "tag=v${RAW_VER}" >> "$GITHUB_OUTPUT"
 
-  test-and-build:
-    name: Test and Build (linux/amd64)
-    needs: resolve-version
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
       - name: Setup Go
         uses: actions/setup-go@v5
         with:
@@ -81,7 +69,7 @@ jobs:
 
       - name: Ensure embedded Vazirmatn font files exist
         shell: bash
-        working-directory: ${{ needs.resolve-version.outputs.workdir }}
+        working-directory: ${{ steps.meta.outputs.workdir }}
         run: |
           FONT_DIR="internal/status/fonts"
           mkdir -p "$FONT_DIR"
@@ -97,11 +85,11 @@ jobs:
           done
 
       - name: Resolve Go module dependencies (go mod tidy)
-        working-directory: ${{ needs.resolve-version.outputs.workdir }}
+        working-directory: ${{ steps.meta.outputs.workdir }}
         run: go mod tidy
 
       - name: Run go vet and automated tests
-        working-directory: ${{ needs.resolve-version.outputs.workdir }}
+        working-directory: ${{ steps.meta.outputs.workdir }}
         run: |
           go vet ./...
           CGO_ENABLED=0 go test -count=1 ./...
@@ -111,8 +99,8 @@ jobs:
           CGO_ENABLED: "0"
           GOOS: linux
           GOARCH: amd64
-          VERSION: ${{ needs.resolve-version.outputs.ver }}
-          WORKDIR: ${{ needs.resolve-version.outputs.workdir }}
+          VERSION: ${{ steps.meta.outputs.ver }}
+          WORKDIR: ${{ steps.meta.outputs.workdir }}
         run: |
           OUT_DIR="${GITHUB_WORKSPACE}/release-out-amd64"
           BIN_NAME="RelayServer-${VERSION}-Linux-amd64"
@@ -133,38 +121,15 @@ jobs:
           tar -czf "${OUT_DIR}/${ARCHIVE_NAME}" -C "${PKG_DIR}" .
           (cd "$OUT_DIR" && sha256sum "${BIN_NAME}" "${ARCHIVE_NAME}" > "${BIN_NAME}.sha256")
           rm -rf "$PKG_DIR"
+          ls -lh "$OUT_DIR"
 
-      - name: Upload build artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: relayserver-linux-amd64
-          path: release-out-amd64/*
-
-  release:
-    name: Publish GitHub Release
-    needs: [resolve-version, test-and-build]
-    if: github.event_name != 'pull_request'
-    runs-on: ubuntu-latest
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Download build artifacts
-        uses: actions/download-artifact@v4
-        with:
-          name: relayserver-linux-amd64
-          path: artifacts
-
-      - name: List release assets
-        run: ls -lh artifacts
-
-      - name: Create or update GitHub Release
+      - name: Publish directly to GitHub Release
+        if: github.event_name != 'pull_request'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ needs.resolve-version.outputs.tag }}
-          name: "RelayServer ${{ needs.resolve-version.outputs.tag }}"
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: "RelayServer ${{ steps.meta.outputs.tag }}"
           target_commitish: ${{ github.sha }}
-          files: artifacts/*
+          files: release-out-amd64/*
           generate_release_notes: true
           fail_on_unmatched_files: true
