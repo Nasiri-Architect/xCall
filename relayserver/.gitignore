@@ -1,0 +1,14 @@
+# .gitignore
+bin/
+dist/
+data/
+blobs/
+*.db
+*.db-wal
+*.db-shm
+*.env
+!*.env.example
+*.pem
+*.key
+*.crt
+.DS_Store

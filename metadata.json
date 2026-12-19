@@ -1,0 +1,6 @@
+{
+  "name": "RelayServer",
+  "description": "Private E2EE Go messenger and WebRTC voice-call relay server with SQLite, coturn guide, and Persian RTL status page.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

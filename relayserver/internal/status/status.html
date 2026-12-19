@@ -1,0 +1,361 @@
+<!-- internal/status/status.html -->
+<!doctype html>
+<html lang="fa" dir="rtl">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>وضعیت سرور</title>
+  <style>
+    @font-face {
+      font-family: "Vazirmatn";
+      font-style: normal;
+      font-weight: 400;
+      font-display: swap;
+      src: url("/status/fonts/vazirmatn-arabic-400-normal.woff2") format("woff2");
+      unicode-range: U+0600-06FF, U+0750-077F, U+0870-088E, U+0890-0891, U+0898-08E1, U+08E3-08FF, U+200C-200E, U+2010-2011, U+204F, U+2E41, U+FB50-FDFF, U+FE70-FE74, U+FE76-FEFC;
+    }
+    @font-face {
+      font-family: "Vazirmatn";
+      font-style: normal;
+      font-weight: 700;
+      font-display: swap;
+      src: url("/status/fonts/vazirmatn-arabic-700-normal.woff2") format("woff2");
+      unicode-range: U+0600-06FF, U+0750-077F, U+0870-088E, U+0890-0891, U+0898-08E1, U+08E3-08FF, U+200C-200E, U+2010-2011, U+204F, U+2E41, U+FB50-FDFF, U+FE70-FE74, U+FE76-FEFC;
+    }
+    @font-face {
+      font-family: "Vazirmatn";
+      font-style: normal;
+      font-weight: 400;
+      font-display: swap;
+      src: url("/status/fonts/vazirmatn-latin-400-normal.woff2") format("woff2");
+      unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+2074, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+    }
+    @font-face {
+      font-family: "Vazirmatn";
+      font-style: normal;
+      font-weight: 700;
+      font-display: swap;
+      src: url("/status/fonts/vazirmatn-latin-700-normal.woff2") format("woff2");
+      unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+2074, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+    }
+    :root {
+      --bg: #f3f5f7;
+      --surface: #ffffff;
+      --border: #dfe4ea;
+      --text: #1b2430;
+      --muted: #5c6773;
+      --ok: #15803d;
+      --ok-bg: #dcfce7;
+      --bad: #b91c1c;
+      --bad-bg: #fee2e2;
+      --bar-bg: #e5e9ef;
+      --bar-fill: #0f766e;
+      --bar-warn: #b45309;
+      --bar-bad: #b91c1c;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: "Vazirmatn", system-ui, -apple-system, "Segoe UI", Tahoma, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.6;
+      padding: 16px;
+    }
+    .wrap {
+      max-width: 780px;
+      margin: 0 auto;
+    }
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px 20px;
+      margin-bottom: 16px;
+    }
+    .title-group h1 {
+      margin: 0;
+      font-size: 1.2rem;
+      font-weight: 700;
+    }
+    .title-group p {
+      margin: 2px 0 0;
+      font-size: 0.85rem;
+      color: var(--muted);
+    }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 14px;
+      border-radius: 999px;
+      font-size: 0.9rem;
+      font-weight: 600;
+    }
+    .badge.ok { background: var(--ok-bg); color: var(--ok); }
+    .badge.bad { background: var(--bad-bg); color: var(--bad); }
+    .dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: currentColor;
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 12px;
+      margin-bottom: 12px;
+    }
+    @media (max-width: 520px) {
+      .grid { grid-template-columns: 1fr; }
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 14px 18px;
+    }
+    .card .label {
+      font-size: 0.82rem;
+      color: var(--muted);
+      margin-bottom: 4px;
+    }
+    .card .value {
+      font-size: 1.45rem;
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+    }
+    .card .sub {
+      font-size: 0.8rem;
+      color: var(--muted);
+      margin-top: 4px;
+    }
+    .bar {
+      width: 100%;
+      height: 8px;
+      background: var(--bar-bg);
+      border-radius: 999px;
+      overflow: hidden;
+      margin-top: 10px;
+    }
+    .bar-fill {
+      height: 100%;
+      width: 0%;
+      background: var(--bar-fill);
+      transition: width 0.25s ease;
+    }
+    .bar-fill.warn { background: var(--bar-warn); }
+    .bar-fill.bad { background: var(--bar-bad); }
+    .status-text.ok { color: var(--ok); }
+    .status-text.bad { color: var(--bad); }
+    footer {
+      text-align: center;
+      font-size: 0.78rem;
+      color: var(--muted);
+      margin-top: 16px;
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div class="title-group">
+        <h1>وضعیت سرور پیام‌رسان خصوصی</h1>
+        <p id="meta">نسخه: — | زمان فعالیت: —</p>
+      </div>
+      <div id="overall-badge" class="badge bad">
+        <span class="dot"></span>
+        <span id="overall-text">در حال بررسی...</span>
+      </div>
+    </header>
+
+    <div class="grid">
+      <div class="card">
+        <div class="label">کاربران ثبت‌شده</div>
+        <div class="value" id="users-total">—</div>
+        <div class="sub">آمار کلی بدون نمایش کد یا نام</div>
+      </div>
+      <div class="card">
+        <div class="label">کاربران آنلاین</div>
+        <div class="value" id="users-online">—</div>
+        <div class="sub">اتصال‌های فعال WebSocket</div>
+      </div>
+      <div class="card">
+        <div class="label">پیام‌های در صف</div>
+        <div class="value" id="queued-messages">—</div>
+        <div class="sub" id="queued-extra">تماس بی‌پاسخ: — | فایل: —</div>
+      </div>
+      <div class="card">
+        <div class="label">سرویس coturn (تماس صوتی)</div>
+        <div class="value status-text" id="coturn-status">—</div>
+        <div class="sub" id="coturn-detail">تست اتصال TCP به پورت سرویس</div>
+      </div>
+      <div class="card">
+        <div class="label">مصرف حافظه (RAM)</div>
+        <div class="value" id="ram-value">—</div>
+        <div class="sub" id="ram-sub">حافظه سیستم: —</div>
+        <div class="bar"><div class="bar-fill" id="ram-bar"></div></div>
+      </div>
+      <div class="card">
+        <div class="label">مصرف دیسک</div>
+        <div class="value" id="disk-value">—</div>
+        <div class="sub" id="disk-sub">فضای آزاد: —</div>
+        <div class="bar"><div class="bar-fill" id="disk-bar"></div></div>
+      </div>
+    </div>
+
+    <footer>
+      <span id="updated-at">آخرین به‌روزرسانی: —</span>
+      <span> | به‌روزرسانی خودکار هر ۵ ثانیه</span>
+    </footer>
+  </div>
+
+  <script>
+    (function () {
+      "use strict";
+
+      function el(id) {
+        return document.getElementById(id);
+      }
+
+      function formatBytes(bytes) {
+        if (typeof bytes !== "number" || bytes < 0) return "—";
+        if (bytes < 1024) return bytes + " B";
+        var units = ["KB", "MB", "GB", "TB"];
+        var v = bytes / 1024;
+        var i = 0;
+        while (v >= 1024 && i < units.length - 1) {
+          v /= 1024;
+          i++;
+        }
+        return v.toFixed(1) + " " + units[i];
+      }
+
+      function formatUptime(sec) {
+        if (typeof sec !== "number" || sec < 0) return "—";
+        var d = Math.floor(sec / 86400);
+        var h = Math.floor((sec % 86400) / 3600);
+        var m = Math.floor((sec % 3600) / 60);
+        var s = Math.floor(sec % 60);
+        var parts = [];
+        if (d > 0) parts.push(d + " روز");
+        if (h > 0 || d > 0) parts.push(h + " ساعت");
+        parts.push(m + " دقیقه");
+        if (d === 0 && h === 0) parts.push(s + " ثانیه");
+        return parts.join(" و ");
+      }
+
+      function setBar(id, pct) {
+        var node = el(id);
+        var clamped = Math.max(0, Math.min(100, Number(pct) || 0));
+        node.style.width = clamped.toFixed(1) + "%";
+        node.className = "bar-fill";
+        if (clamped >= 90) {
+          node.className += " bad";
+        } else if (clamped >= 75) {
+          node.className += " warn";
+        }
+      }
+
+      function setOfflineState(msg) {
+        var badge = el("overall-badge");
+        badge.className = "badge bad";
+        el("overall-text").textContent = msg || "خطا در ارتباط";
+      }
+
+      function render(data) {
+        var ok = data.status === "ok";
+        var badge = el("overall-badge");
+        badge.className = ok ? "badge ok" : "badge bad";
+        el("overall-text").textContent = ok ? "سالم و فعال" : "نیاز به بررسی";
+
+        el("meta").textContent =
+          "نسخه: " + (data.version || "—") + " | زمان فعالیت: " + formatUptime(data.uptime_seconds);
+
+        el("users-total").textContent = String(data.registered_users ?? "—");
+        el("users-online").textContent = String(data.online_users ?? "—");
+        el("queued-messages").textContent = String(data.queued_messages ?? "—");
+        el("queued-extra").textContent =
+          "تماس بی‌پاسخ: " +
+          String(data.pending_missed_calls ?? 0) +
+          " | فایل: " +
+          String(data.stored_blobs ?? 0) +
+          " (" +
+          formatBytes(data.stored_blob_bytes ?? 0) +
+          ")";
+
+        var turnEl = el("coturn-status");
+        if (data.coturn && data.coturn.reachable) {
+          turnEl.textContent = "فعال";
+          turnEl.className = "value status-text ok";
+          el("coturn-detail").textContent =
+            "پاسخ TCP در " + String(data.coturn.latency_ms ?? 0) + " میلی‌ثانیه";
+        } else {
+          turnEl.textContent = "غیرفعال";
+          turnEl.className = "value status-text bad";
+          el("coturn-detail").textContent = "عدم پاسخ در پورت سرویس";
+        }
+
+        if (data.memory) {
+          var sysPct = data.memory.system_used_percent;
+          var procAlloc = formatBytes(data.memory.process_alloc_bytes);
+          if (data.memory.system_total_bytes > 0) {
+            el("ram-value").textContent = Number(sysPct).toFixed(1) + "%";
+            el("ram-sub").textContent =
+              formatBytes(data.memory.system_used_bytes) +
+              " از " +
+              formatBytes(data.memory.system_total_bytes) +
+              " | برنامه: " +
+              procAlloc;
+            setBar("ram-bar", sysPct);
+          } else {
+            el("ram-value").textContent = procAlloc;
+            el("ram-sub").textContent = "حافظه مصرفی پردازش سرور";
+            setBar("ram-bar", 0);
+          }
+        }
+
+        if (data.disk && data.disk.total_bytes > 0) {
+          el("disk-value").textContent = Number(data.disk.used_percent).toFixed(1) + "%";
+          el("disk-sub").textContent =
+            formatBytes(data.disk.used_bytes) +
+            " از " +
+            formatBytes(data.disk.total_bytes) +
+            " | آزاد: " +
+            formatBytes(data.disk.free_bytes);
+          setBar("disk-bar", data.disk.used_percent);
+        } else {
+          el("disk-value").textContent = "—";
+          el("disk-sub").textContent = "اطلاعات دیسک در دسترس نیست";
+          setBar("disk-bar", 0);
+        }
+
+        var now = new Date();
+        el("updated-at").textContent = "آخرین به‌روزرسانی: " + now.toLocaleTimeString("fa-IR");
+      }
+
+      function poll() {
+        fetch("/status.json", { cache: "no-store", credentials: "same-origin" })
+          .then(function (res) {
+            if (!res.ok) {
+              throw new Error("http_" + res.status);
+            }
+            return res.json();
+          })
+          .then(render)
+          .catch(function () {
+            setOfflineState("خطا در دریافت وضعیت");
+          });
+      }
+
+      poll();
+      setInterval(poll, 5000);
+    })();
+  </script>
+</body>
+</html>

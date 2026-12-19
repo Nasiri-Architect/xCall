@@ -1,0 +1,42 @@
+# deploy/relayserver.service
+[Unit]
+Description=Private E2EE Relay and Call Signaling Server
+After=network-online.target coturn.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=relayserver
+Group=relayserver
+EnvironmentFile=/etc/relayserver/relayserver.env
+ExecStart=/usr/local/bin/relayserver
+Restart=on-failure
+RestartSec=3
+
+# Memory limit suited for a 512MB RAM Ubuntu VPS
+MemoryMax=256M
+MemoryHigh=192M
+GOMEMLIMIT=180MiB
+
+# Security hardening
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+ReadWritePaths=/var/lib/relayserver
+CapabilityBoundingSet=
+AmbientCapabilities=
+LimitNOFILE=4096
+
+# Structured JSON logs go to journald (view with: journalctl -u relayserver -f)
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

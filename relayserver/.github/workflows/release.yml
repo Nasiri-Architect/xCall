@@ -1,0 +1,152 @@
+# .github/workflows/release.yml
+name: Build and Release
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*.*.*"
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version (SemVer without leading v, e.g. 1.1.0). Leave empty to read from internal/config/config.go."
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  resolve-version:
+    name: Resolve Release Version
+    runs-on: ubuntu-latest
+    outputs:
+      ver: ${{ steps.version.outputs.ver }}
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Determine and validate SemVer
+        id: version
+        shell: bash
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            RAW_VER="${GITHUB_REF#refs/tags/v}"
+          elif [[ -n "${{ inputs.version }}" ]]; then
+            RAW_VER="${{ inputs.version }}"
+            RAW_VER="${RAW_VER#v}"
+          else
+            RAW_VER="$(sed -n 's/^var Version = "\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)"$/\1/p' internal/config/config.go | head -n 1)"
+          fi
+          if [[ ! "${RAW_VER}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Invalid SemVer version: '${RAW_VER}'" >&2
+            exit 1
+          fi
+          echo "ver=${RAW_VER}" >> "$GITHUB_OUTPUT"
+          echo "tag=v${RAW_VER}" >> "$GITHUB_OUTPUT"
+
+  test-and-build:
+    name: Test and Build (${{ matrix.goarch }})
+    needs: resolve-version
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        goarch: [amd64, arm64]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.23"
+          cache: true
+
+      - name: Ensure embedded Vazirmatn font files exist
+        shell: bash
+        run: |
+          FONT_DIR="internal/status/fonts"
+          mkdir -p "$FONT_DIR"
+          BASE_URL="https://cdn.jsdelivr.net/npm/@fontsource/vazirmatn@5.3.1/files"
+          for FILE in \
+            vazirmatn-arabic-400-normal.woff2 \
+            vazirmatn-arabic-700-normal.woff2 \
+            vazirmatn-latin-400-normal.woff2 \
+            vazirmatn-latin-700-normal.woff2; do
+            if [[ ! -s "${FONT_DIR}/${FILE}" ]]; then
+              curl -fsSL "${BASE_URL}/${FILE}" -o "${FONT_DIR}/${FILE}"
+            fi
+          done
+
+      - name: Resolve Go module dependencies (go mod tidy)
+        run: go mod tidy
+
+      - name: Run go vet and automated tests
+        if: matrix.goarch == 'amd64'
+        run: |
+          go vet ./...
+          CGO_ENABLED=0 go test -count=1 ./...
+
+      - name: Build static Linux binary and release package
+        env:
+          CGO_ENABLED: "0"
+          GOOS: linux
+          GOARCH: ${{ matrix.goarch }}
+        run: |
+          VERSION="${{ needs.resolve-version.outputs.ver }}"
+          BIN_NAME="RelayServer-${VERSION}-Linux-${{ matrix.goarch }}"
+          ARCHIVE_NAME="${BIN_NAME}.tar.gz"
+          mkdir -p dist
+
+          go build -trimpath \
+            -ldflags "-s -w -X github.com/example/relayserver/internal/config.Version=${VERSION}" \
+            -o "dist/relayserver" ./cmd/server
+
+          cp "dist/relayserver" "${BIN_NAME}"
+          cp -r deploy docs README.md CHANGELOG.md LICENSE dist/
+          tar -czf "${ARCHIVE_NAME}" -C dist .
+          sha256sum "${BIN_NAME}" "${ARCHIVE_NAME}" > "${BIN_NAME}.sha256"
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: relayserver-linux-${{ matrix.goarch }}
+          path: |
+            RelayServer-*-Linux-${{ matrix.goarch }}
+            RelayServer-*-Linux-${{ matrix.goarch }}.tar.gz
+            RelayServer-*-Linux-${{ matrix.goarch }}.sha256
+
+  release:
+    name: Publish GitHub Release
+    needs: [resolve-version, test-and-build]
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: List release assets
+        run: ls -lh artifacts
+
+      - name: Create or update GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.resolve-version.outputs.tag }}
+          name: "RelayServer ${{ needs.resolve-version.outputs.tag }}"
+          target_commitish: ${{ github.sha }}
+          files: artifacts/*
+          generate_release_notes: true
+          fail_on_unmatched_files: true
