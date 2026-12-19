@@ -1,5 +1,5 @@
 <!-- docs/API.md -->
-# RelayServer API Reference (v1.1.0)
+# RelayServer API Reference (v1.2.0)
 
 This document specifies every HTTP endpoint and WebSocket message frame exposed by RelayServer for the Android client.
 
@@ -230,7 +230,7 @@ Protected by HTTP Basic Auth. Returns aggregate metrics only (zero user codes, n
 ```json
 {
   "status": "ok",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "uptime_seconds": 3612,
   "registered_users": 12,
   "online_users": 4,
@@ -465,6 +465,57 @@ Callee → Server (`event_ack` — deletes missed call record):
 }
 ```
 
+10. **Mid-Call Renegotiation (v1.2.0)** (`call:renegotiate`) — Active Call Participant → Server → Peer
+
+Pure in-memory relay between the two participants of an **active** (accepted) call. Never stored in SQLite and never logged.
+Because JSON cannot hold two distinct `"type"` keys in one object, the outer frame discriminator is `"type": "call:renegotiate"` and the SDP role is `"sdpType": "offer" | "answer"` (`"sdp_type"` is also accepted on input). `"callId"` is canonical (`"call_id"` is also accepted as a fallback). The server always overwrites `"from"` with the authenticated sender code.
+
+Rate limit: combined `call:renegotiate` + `call:ice_restart` quota per user (`CALL_SIGNAL_RATE_LIMIT_PER_MIN`, default `20/minute`). Max SDP size: `MAX_SDP_BYTES` (default `131072` bytes / 128 KiB; WebSocket frame read limit is `max(MAX_MESSAGE_BYTES, MAX_SDP_BYTES) + 64 KiB`, minimum 192 KiB).
+
+Client → Server:
+```json
+{
+  "type": "call:renegotiate",
+  "callId": "call-550e8400-e29b",
+  "sdpType": "offer",
+  "sdp": "v=0\r\n..."
+}
+```
+Server → Peer:
+```json
+{
+  "type": "call:renegotiate",
+  "callId": "call-550e8400-e29b",
+  "from": "K7M2P",
+  "sdpType": "offer",
+  "sdp": "v=0\r\n...",
+  "ts": 1766100450000
+}
+```
+
+11. **ICE Restart (v1.2.0)** (`call:ice_restart`) — Active Call Participant → Server → Peer
+
+Relays ICE-restart SDP frames during an **active** call when a participant switches network (e.g., Wi-Fi to 4G/5G). Never stored in SQLite and never logged. Shares the same `CALL_SIGNAL_RATE_LIMIT_PER_MIN` quota, `MAX_SDP_BYTES` limit, participant validation, and server-stamped `"from"` guarantee as `call:renegotiate`. `"sdpType"` (`"offer"` | `"answer"`) is optional.
+
+Client → Server:
+```json
+{
+  "type": "call:ice_restart",
+  "callId": "call-550e8400-e29b",
+  "sdp": "v=0\r\n..."
+}
+```
+Server → Peer:
+```json
+{
+  "type": "call:ice_restart",
+  "callId": "call-550e8400-e29b",
+  "from": "K7M2P",
+  "sdp": "v=0\r\n...",
+  "ts": 1766100460000
+}
+```
+
 ### Error Frame
 Server → Client:
 ```json
@@ -475,6 +526,13 @@ Server → Client:
   "ts": 1766100500000
 }
 ```
+
+Common active-call signaling error codes: `rate_limit_exceeded`, `invalid_call_id`, `invalid_sdp`, `invalid_sdp_type`, `call_not_found`, `not_call_participant`, `call_not_active`.
+
+### Video Call & TURN Bandwidth Notes
+- `deploy/coturn/turnserver.conf` sets `max-bps=524288` (**bytes/sec**, i.e., 512 KiB/s ≈ **4.2 Mbps** per TURN session), giving headroom above 3 Mbps/user for video calls plus Opus audio and DTLS/SRTP overhead.
+- TCP/TLS relay remains enabled (no `no-tcp-relay`) so calls fall back cleanly through `coturn` when direct P2P UDP is unavailable.
+- Existing v1.0/v1.1 WebSocket frames (`call_invite`, `call_ringing`, `call_accept`, `call_reject`, `call_busy`, `call_cancel`, `call_end`, `ice_candidate`, `call_missed`, `missed_call`, `event_ack`) remain unchanged and fully backward compatible.
 
 ---
 

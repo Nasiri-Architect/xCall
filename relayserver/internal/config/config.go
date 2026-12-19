@@ -11,7 +11,7 @@ import (
 )
 
 // Version is overridden at build time via -ldflags "-X github.com/example/relayserver/internal/config.Version=..."
-var Version = "1.1.0"
+var Version = "1.2.0"
 
 // Config holds all runtime settings loaded from environment variables.
 type Config struct {
@@ -22,9 +22,11 @@ type Config struct {
 	TrustProxy              bool
 	RegisterRatePerHour     int
 	ContactReqRatePerHour   int
+	CallSignalRatePerMin    int
 	MaxBlobSizeBytes        int64
 	MaxTotalBlobBytes       int64
 	MaxMessageBytes         int
+	MaxSDPBytes             int
 	BlobTTLDays             int
 	CallRingTimeout         time.Duration
 	CleanupInterval         time.Duration
@@ -57,6 +59,11 @@ func Load() (*Config, error) {
 		return nil, fmt.Errorf("invalid CONTACT_REQ_RATE_LIMIT_PER_HOUR")
 	}
 
+	callSignalRate, err := getEnvInt("CALL_SIGNAL_RATE_LIMIT_PER_MIN", 20)
+	if err != nil || callSignalRate < 1 {
+		return nil, fmt.Errorf("invalid CALL_SIGNAL_RATE_LIMIT_PER_MIN")
+	}
+
 	maxBlobBytes, err := getEnvInt64("MAX_BLOB_SIZE_BYTES", 20*1024*1024)
 	if err != nil || maxBlobBytes < 1024 {
 		return nil, fmt.Errorf("invalid MAX_BLOB_SIZE_BYTES")
@@ -70,6 +77,11 @@ func Load() (*Config, error) {
 	maxMsgBytes, err := getEnvInt("MAX_MESSAGE_BYTES", 64*1024)
 	if err != nil || maxMsgBytes < 1024 {
 		return nil, fmt.Errorf("invalid MAX_MESSAGE_BYTES")
+	}
+
+	maxSDPBytes, err := getEnvInt("MAX_SDP_BYTES", 128*1024)
+	if err != nil || maxSDPBytes < 16*1024 {
+		return nil, fmt.Errorf("invalid MAX_SDP_BYTES")
 	}
 
 	blobTTLDays, err := getEnvInt("BLOB_TTL_DAYS", 30)
@@ -111,9 +123,11 @@ func Load() (*Config, error) {
 		TrustProxy:            getEnvBool("TRUST_PROXY", true),
 		RegisterRatePerHour:   regRate,
 		ContactReqRatePerHour: contactRate,
+		CallSignalRatePerMin:  callSignalRate,
 		MaxBlobSizeBytes:      maxBlobBytes,
 		MaxTotalBlobBytes:     maxTotalBlobBytes,
 		MaxMessageBytes:       maxMsgBytes,
+		MaxSDPBytes:           maxSDPBytes,
 		BlobTTLDays:           blobTTLDays,
 		CallRingTimeout:       time.Duration(ringTimeoutSec) * time.Second,
 		CleanupInterval:       15 * time.Minute,

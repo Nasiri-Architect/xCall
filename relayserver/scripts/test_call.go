@@ -146,6 +146,29 @@ func main() {
 	})
 	waitFor(wsB, "ice_candidate")
 
+	_ = wsA.WriteJSON(map[string]any{
+		"type":    "call:renegotiate",
+		"callId":  callID,
+		"sdpType": "offer",
+		"sdp":     "v=0\r\no=- 0 0 IN IP4 127.0.0.1\r\ns=reneg-offer\r\n",
+	})
+	waitFor(wsB, "call:renegotiate")
+
+	_ = wsB.WriteJSON(map[string]any{
+		"type":    "call:renegotiate",
+		"callId":  callID,
+		"sdpType": "answer",
+		"sdp":     "v=0\r\no=- 0 0 IN IP4 127.0.0.1\r\ns=reneg-answer\r\n",
+	})
+	waitFor(wsA, "call:renegotiate")
+
+	_ = wsA.WriteJSON(map[string]any{
+		"type":   "call:ice_restart",
+		"callId": callID,
+		"sdp":    "v=0\r\no=- 0 0 IN IP4 127.0.0.1\r\ns=ice-restart\r\n",
+	})
+	waitFor(wsB, "call:ice_restart")
+
 	_ = wsB.WriteJSON(map[string]any{"type": "call_end", "call_id": callID, "reason": "completed"})
 	waitFor(wsA, "call_end")
 

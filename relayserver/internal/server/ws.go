@@ -73,18 +73,21 @@ type activeCall struct {
 }
 
 type wsInbound struct {
-	Type        string          `json:"type"`
-	To          string          `json:"to,omitempty"`
-	ClientMsgID string          `json:"client_msg_id,omitempty"`
-	MsgID       string          `json:"msg_id,omitempty"`
-	EventID     string          `json:"event_id,omitempty"`
-	Kind        string          `json:"kind,omitempty"`
-	Ciphertext  string          `json:"ciphertext,omitempty"`
-	BlobID      string          `json:"blob_id,omitempty"`
-	CallID      string          `json:"call_id,omitempty"`
-	SDP         string          `json:"sdp,omitempty"`
-	Candidate   json.RawMessage `json:"candidate,omitempty"`
-	Reason      string          `json:"reason,omitempty"`
+	Type         string          `json:"type"`
+	To           string          `json:"to,omitempty"`
+	ClientMsgID  string          `json:"client_msg_id,omitempty"`
+	MsgID        string          `json:"msg_id,omitempty"`
+	EventID      string          `json:"event_id,omitempty"`
+	Kind         string          `json:"kind,omitempty"`
+	Ciphertext   string          `json:"ciphertext,omitempty"`
+	BlobID       string          `json:"blob_id,omitempty"`
+	CallID       string          `json:"call_id,omitempty"`
+	CallIDCamel  string          `json:"callId,omitempty"`
+	SDP          string          `json:"sdp,omitempty"`
+	SDPType      string          `json:"sdpType,omitempty"`
+	SDPTypeSnake string          `json:"sdp_type,omitempty"`
+	Candidate    json.RawMessage `json:"candidate,omitempty"`
+	Reason       string          `json:"reason,omitempty"`
 }
 
 func wsUpgrader() websocket.Upgrader {
@@ -114,9 +117,13 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	readLimit := int64(s.cfg.MaxMessageBytes) + 64*1024
-	if readLimit < 128*1024 {
-		readLimit = 128 * 1024
+	maxPayload := s.cfg.MaxMessageBytes
+	if s.cfg.MaxSDPBytes > maxPayload {
+		maxPayload = s.cfg.MaxSDPBytes
+	}
+	readLimit := int64(maxPayload) + 64*1024
+	if readLimit < 192*1024 {
+		readLimit = 192 * 1024
 	}
 	conn.SetReadLimit(readLimit)
 
@@ -380,6 +387,10 @@ func (s *Server) dispatchWSMessage(c *wsClient, msg *wsInbound) {
 		s.handleCallTerminate(c, msg, "call_end")
 	case "ice_candidate":
 		s.handleICECandidate(c, msg)
+	case "call:renegotiate":
+		s.handleCallRenegotiate(c, msg)
+	case "call:ice_restart":
+		s.handleCallICERestart(c, msg)
 	default:
 		s.sendWSError(c, "unknown_message_type", msg.Type)
 	}
@@ -541,7 +552,7 @@ func (s *Server) handleCallInvite(c *wsClient, msg *wsInbound) {
 		return
 	}
 
-	if msg.SDP == "" || len(msg.SDP) > s.cfg.MaxMessageBytes {
+	if msg.SDP == "" || len(msg.SDP) > s.cfg.MaxSDPBytes {
 		s.sendWSError(c, "invalid_sdp", callID)
 		return
 	}
@@ -690,7 +701,7 @@ func (s *Server) handleCallSignal(c *wsClient, msg *wsInbound, _ string) {
 
 func (s *Server) handleCallAccept(c *wsClient, msg *wsInbound) {
 	callID := strings.TrimSpace(msg.CallID)
-	if msg.SDP == "" || len(msg.SDP) > s.cfg.MaxMessageBytes {
+	if msg.SDP == "" || len(msg.SDP) > s.cfg.MaxSDPBytes {
 		s.sendWSError(c, "invalid_sdp", callID)
 		return
 	}
@@ -783,6 +794,125 @@ func (s *Server) callPeer(callID, userCode string) (string, bool) {
 		return ac.caller, true
 	}
 	return "", false
+}
+
+// activeCallPeer validates that callID exists, userCode is one of the two participants,
+// and the call is currently in the "active" state (accepted).
+func (s *Server) activeCallPeer(callID, userCode string) (peer string, errCode string) {
+	s.callsMu.Lock()
+	defer s.callsMu.Unlock()
+	ac, ok := s.calls[callID]
+	if !ok {
+		return "", "call_not_found"
+	}
+	if ac.caller != userCode && ac.callee != userCode {
+		return "", "not_call_participant"
+	}
+	if ac.state != "active" {
+		return "", "call_not_active"
+	}
+	if ac.caller == userCode {
+		return ac.callee, ""
+	}
+	return ac.caller, ""
+}
+
+func resolveCallID(msg *wsInbound) string {
+	id := strings.TrimSpace(msg.CallIDCamel)
+	if id == "" {
+		id = strings.TrimSpace(msg.CallID)
+	}
+	return id
+}
+
+func resolveSDPType(msg *wsInbound) string {
+	t := strings.ToLower(strings.TrimSpace(msg.SDPType))
+	if t == "" {
+		t = strings.ToLower(strings.TrimSpace(msg.SDPTypeSnake))
+	}
+	return t
+}
+
+// handleCallRenegotiate relays mid-call SDP offer/answer frames between active call participants
+// without storing or logging the SDP payload.
+func (s *Server) handleCallRenegotiate(c *wsClient, msg *wsInbound) {
+	callID := resolveCallID(msg)
+	if allowed, _ := s.callSignalLimiter.Allow(c.code); !allowed {
+		s.sendWSError(c, "rate_limit_exceeded", callID)
+		return
+	}
+	if callID == "" || len(callID) > maxCallIDLength {
+		s.sendWSError(c, "invalid_call_id", callID)
+		return
+	}
+
+	sdpType := resolveSDPType(msg)
+	if sdpType != "offer" && sdpType != "answer" {
+		s.sendWSError(c, "invalid_sdp_type", callID)
+		return
+	}
+	if msg.SDP == "" || len(msg.SDP) > s.cfg.MaxSDPBytes {
+		s.sendWSError(c, "invalid_sdp", callID)
+		return
+	}
+
+	peer, errCode := s.activeCallPeer(callID, c.code)
+	if errCode != "" {
+		s.sendWSError(c, errCode, callID)
+		return
+	}
+
+	// Never trust a client-supplied "from"; always stamp the authenticated sender code.
+	s.sendJSON(peer, map[string]any{
+		"type":    "call:renegotiate",
+		"callId":  callID,
+		"from":    c.code,
+		"sdpType": sdpType,
+		"sdp":     msg.SDP,
+		"ts":      time.Now().UnixMilli(),
+	})
+}
+
+// handleCallICERestart relays ICE-restart SDP frames between active call participants
+// when a peer switches network (e.g. Wi-Fi to 4G/5G), without storing or logging SDP.
+func (s *Server) handleCallICERestart(c *wsClient, msg *wsInbound) {
+	callID := resolveCallID(msg)
+	if allowed, _ := s.callSignalLimiter.Allow(c.code); !allowed {
+		s.sendWSError(c, "rate_limit_exceeded", callID)
+		return
+	}
+	if callID == "" || len(callID) > maxCallIDLength {
+		s.sendWSError(c, "invalid_call_id", callID)
+		return
+	}
+	if msg.SDP == "" || len(msg.SDP) > s.cfg.MaxSDPBytes {
+		s.sendWSError(c, "invalid_sdp", callID)
+		return
+	}
+
+	sdpType := resolveSDPType(msg)
+	if sdpType != "" && sdpType != "offer" && sdpType != "answer" {
+		s.sendWSError(c, "invalid_sdp_type", callID)
+		return
+	}
+
+	peer, errCode := s.activeCallPeer(callID, c.code)
+	if errCode != "" {
+		s.sendWSError(c, errCode, callID)
+		return
+	}
+
+	payload := map[string]any{
+		"type":   "call:ice_restart",
+		"callId": callID,
+		"from":   c.code,
+		"sdp":    msg.SDP,
+		"ts":     time.Now().UnixMilli(),
+	}
+	if sdpType != "" {
+		payload["sdpType"] = sdpType
+	}
+	s.sendJSON(peer, payload)
 }
 
 func (s *Server) handleDisconnectCalls(code string) {

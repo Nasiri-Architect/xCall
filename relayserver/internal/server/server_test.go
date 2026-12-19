@@ -40,9 +40,11 @@ func newTestEnv(t *testing.T, ringTimeout time.Duration, regLimit int) *testEnv 
 		TrustProxy:            false,
 		RegisterRatePerHour:   regLimit,
 		ContactReqRatePerHour: 20,
+		CallSignalRatePerMin:  6,
 		MaxBlobSizeBytes:      1024 * 1024,
 		MaxTotalBlobBytes:     4 * 1024 * 1024,
 		MaxMessageBytes:       64 * 1024,
+		MaxSDPBytes:           128 * 1024,
 		BlobTTLDays:           30,
 		CallRingTimeout:       ringTimeout,
 		CleanupInterval:       time.Hour,
@@ -409,4 +411,163 @@ func TestBlobsTurnAndStatusEndpoints(t *testing.T) {
 	if strings.Contains(text, a.Code) || strings.Contains(text, b.Code) || strings.Contains(text, c.Code) {
 		t.Fatalf("/status.json must never leak user codes: %s", text)
 	}
+}
+
+func TestActiveCallRenegotiateICERestartAndLargeVideoSDP(t *testing.T) {
+	env := newTestEnv(t, 30*time.Second, 10)
+	a := env.register(t)
+	b := env.register(t)
+	c := env.register(t)
+
+	// Pair A and B only.
+	r1 := env.doJSON(t, "POST", "/contacts/request", a.AuthToken, map[string]string{"code": b.Code})
+	_ = r1.Body.Close()
+	r2 := env.doJSON(t, "POST", "/contacts/accept", b.AuthToken, map[string]string{"code": a.Code})
+	_ = r2.Body.Close()
+
+	wsA := env.dialWS(t, a.AuthToken)
+	wsB := env.dialWS(t, b.AuthToken)
+	wsC := env.dialWS(t, c.AuthToken)
+	_ = readEventType(t, wsA, "presence_snapshot", 2*time.Second)
+	_ = readEventType(t, wsB, "presence_snapshot", 2*time.Second)
+	_ = readEventType(t, wsC, "presence_snapshot", 2*time.Second)
+
+	// Start ringing call with a ~70KB video SDP.
+	callID := "call-video-1"
+	largeSDP := "v=0\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\n" + strings.Repeat("a=fmtp:96 level-asymmetry-allowed=1\r\n", 1900)
+	if len(largeSDP) < 64*1024 {
+		t.Fatalf("expected test SDP >= 64KB, got %d", len(largeSDP))
+	}
+
+	if err := wsA.WriteJSON(map[string]any{
+		"type":    "call_invite",
+		"call_id": callID,
+		"to":      b.Code,
+		"sdp":     largeSDP,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	inv := readEventType(t, wsB, "call_invite", 2*time.Second)
+	if gotSDP, _ := inv["sdp"].(string); gotSDP != largeSDP {
+		t.Fatalf("large call_invite SDP mismatch (got len %d, want %d)", len(gotSDP), len(largeSDP))
+	}
+
+	// Renegotiate while call is still ringing must fail with call_not_active.
+	if err := wsA.WriteJSON(map[string]any{
+		"type":    "call:renegotiate",
+		"callId":  callID,
+		"sdpType": "offer",
+		"sdp":     "v=0-reneg",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	errEv := readEventType(t, wsA, "error", 2*time.Second)
+	if errEv["error"] != "call_not_active" {
+		t.Fatalf("expected call_not_active while ringing, got %+v", errEv)
+	}
+
+	// Accept call with large video answer SDP.
+	if err := wsB.WriteJSON(map[string]any{
+		"type":    "call_accept",
+		"call_id": callID,
+		"sdp":     largeSDP,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_ = readEventType(t, wsA, "call_accept", 2*time.Second)
+
+	// Non-participant C must be rejected with not_call_participant.
+	if err := wsC.WriteJSON(map[string]any{
+		"type":    "call:renegotiate",
+		"callId":  callID,
+		"sdpType": "offer",
+		"sdp":     "v=0-hijack",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	errC := readEventType(t, wsC, "error", 2*time.Second)
+	if errC["error"] != "not_call_participant" {
+		t.Fatalf("expected not_call_participant for C, got %+v", errC)
+	}
+
+	// Invalid sdpType must be rejected.
+	if err := wsA.WriteJSON(map[string]any{
+		"type":    "call:renegotiate",
+		"callId":  callID,
+		"sdpType": "pranswer",
+		"sdp":     "v=0-bad",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	errType := readEventType(t, wsA, "error", 2*time.Second)
+	if errType["error"] != "invalid_sdp_type" {
+		t.Fatalf("expected invalid_sdp_type, got %+v", errType)
+	}
+
+	// Active call renegotiation (offer A -> B) with 70KB SDP succeeds and stamps server-side "from".
+	if err := wsA.WriteJSON(map[string]any{
+		"type":    "call:renegotiate",
+		"callId":  callID,
+		"from":    c.Code, // spoofed; server must overwrite with a.Code
+		"sdpType": "offer",
+		"sdp":     largeSDP,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	renegB := readEventType(t, wsB, "call:renegotiate", 2*time.Second)
+	if renegB["callId"] != callID || renegB["from"] != a.Code || renegB["sdpType"] != "offer" || renegB["sdp"] != largeSDP {
+		t.Fatalf("unexpected call:renegotiate frame: callId=%v from=%v sdpType=%v sdpLen=%d", renegB["callId"], renegB["from"], renegB["sdpType"], len(renegB["sdp"].(string)))
+	}
+
+	// Active call renegotiation (answer B -> A).
+	if err := wsB.WriteJSON(map[string]any{
+		"type":    "call:renegotiate",
+		"callId":  callID,
+		"sdpType": "answer",
+		"sdp":     "v=0-reneg-answer",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	renegA := readEventType(t, wsA, "call:renegotiate", 2*time.Second)
+	if renegA["callId"] != callID || renegA["from"] != b.Code || renegA["sdpType"] != "answer" || renegA["sdp"] != "v=0-reneg-answer" {
+		t.Fatalf("unexpected call:renegotiate answer: %+v", renegA)
+	}
+
+	// Active call ICE restart (A -> B) succeeds and stamps server-side "from".
+	if err := wsA.WriteJSON(map[string]any{
+		"type":   "call:ice_restart",
+		"callId": callID,
+		"from":   c.Code, // spoofed; server must overwrite with a.Code
+		"sdp":    largeSDP,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	iceB := readEventType(t, wsB, "call:ice_restart", 2*time.Second)
+	if iceB["callId"] != callID || iceB["from"] != a.Code || iceB["sdp"] != largeSDP {
+		t.Fatalf("unexpected call:ice_restart frame: callId=%v from=%v", iceB["callId"], iceB["from"])
+	}
+
+	// A has used 4 of 6 allowed active-call frames (ringing reneg, invalid sdpType, valid reneg, valid ice_restart).
+	// Consume remaining 2 quota units, then verify the 7th returns rate_limit_exceeded.
+	for i := 0; i < 2; i++ {
+		_ = wsA.WriteJSON(map[string]any{
+			"type":   "call:ice_restart",
+			"callId": callID,
+			"sdp":    "v=0-ice-ok",
+		})
+		_ = readEventType(t, wsB, "call:ice_restart", 2*time.Second)
+	}
+	_ = wsA.WriteJSON(map[string]any{
+		"type":   "call:ice_restart",
+		"callId": callID,
+		"sdp":    "v=0-ice-over-limit",
+	})
+	rlErr := readEventType(t, wsA, "error", 2*time.Second)
+	if rlErr["error"] != "rate_limit_exceeded" {
+		t.Fatalf("expected rate_limit_exceeded, got %+v", rlErr)
+	}
+
+	// Clean call teardown using existing call_end frame.
+	_ = wsB.WriteJSON(map[string]any{"type": "call_end", "call_id": callID, "reason": "hangup"})
+	_ = readEventType(t, wsA, "call_end", 2*time.Second)
 }

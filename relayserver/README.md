@@ -1,7 +1,7 @@
 <!-- README.md -->
 # RelayServer — Private E2EE Messenger & Voice Call Relay
 
-**Version:** `1.1.0` | **License:** Apache-2.0 (see [LICENSE](LICENSE))
+**Version:** `1.2.0` | **License:** Apache-2.0 (see [LICENSE](LICENSE))
 
 ---
 
@@ -16,7 +16,7 @@ RelayServer is a lightweight, single-binary Go backend for a small private messe
   - User registration (`POST /register`) with random unambiguous 5-char code (excludes `O, 0, I, 1, L`), SHA-256 hashed auth token, Ed25519/X25519 public key storage, and per-IP rate limiting.
   - Contact request, acceptance, rejection, listing, deletion, and bidirectional blocking with uniform anti-enumeration responses.
   - Authorized public key lookup (`GET /users/{code}/keys`).
-  - Persistent WebSocket (`/ws`) with Bearer token auth, presence snapshots/updates, protocol & JSON ping/pong, encrypted message queue with deduplication and ack-to-delete, and WebRTC call signaling (`call_invite`, `call_ringing`, `call_accept`, `call_reject`, `call_busy`, `call_cancel`, `call_end`, `ice_candidate`).
+  - Persistent WebSocket (`/ws`) with Bearer token auth, presence snapshots/updates, protocol & JSON ping/pong, encrypted message queue with deduplication and ack-to-delete, and WebRTC voice/video call signaling (`call_invite`, `call_ringing`, `call_accept`, `call_reject`, `call_busy`, `call_cancel`, `call_end`, `ice_candidate`, plus v1.2.0 active-call `call:renegotiate` and `call:ice_restart` with rate limiting and 128 KiB SDP limit).
   - Offline and 30-second unanswered call handling emitting `call_missed` to the caller and persisting `missed_call` for the callee.
   - Streaming encrypted blob upload (`POST /blobs`) and recipient-only download (`GET /blobs/{id}`) with auto-delete on complete transfer, total disk quota, and 30-day TTL cleanup.
   - Ephemeral coturn TURN REST API credentials (`GET /turn-credentials`, HMAC-SHA1).
@@ -112,7 +112,7 @@ Recommended default: **Apache License 2.0** (see `LICENSE`). All Go dependencies
   - ثبت‌نام کاربر (`POST /register`) با کد ۵ حرفی تصادفی بدون حروف مبهم (`O, 0, I, 1, L`)، ذخیره فقط هش SHA-256 توکن، ذخیره کلیدهای عمومی Ed25519 و X25519، و محدودیت نرخ بر اساس IP.
   - مدیریت کامل مخاطبین (ارسال درخواست، تأیید، رد، لیست، حذف، بلاک/آنبلاک) با پاسخ یکنواخت برای جلوگیری از حدس کد.
   - دریافت کلیدهای عمومی فقط برای مخاطبان تأییدشده (`GET /users/{code}/keys`).
-  - کانال دائمی WebSocket (`/ws`) شامل صف پیام رمزشده با ack و حذف، حضور آنلاین/آفلاین، ping/pong، و سیگنالینگ کامل تماس WebRTC.
+  - کانال دائمی WebSocket (`/ws`) شامل صف پیام رمزشده با ack و حذف، حضور آنلاین/آفلاین، ping/pong، سیگنالینگ کامل تماس WebRTC صوتی/تصویری (تا ۱۲۸ کیلوبایت SDP)، و فریم‌های جدید `call:renegotiate` و `call:ice_restart` ویژه تماس‌های فعال با rate-limit اختصاصی و بدون ذخیره/لاگ SDP.
   - تشخیص آفلاین بودن گیرنده یا عدم پاسخ در ۳۰ ثانیه: اعلام `call_missed` به تماس‌گیرنده و ذخیره رویداد `missed_call` برای گیرنده.
   - آپلود جریانی فایل/صدا (`POST /blobs`)، دانلود فقط توسط گیرنده مجاز (`GET /blobs/{id}`)، حذف خودکار پس از دریافت کامل، و پاک‌سازی دوره‌ای پس از ۳۰ روز.
   - صدور اعتبارنامه موقت TURN REST API (`GET /turn-credentials`).
@@ -124,15 +124,14 @@ Recommended default: **Apache License 2.0** (see `LICENSE`). All Go dependencies
 
 ### دریافت باینری آماده از GitHub Releases (بدون نیاز به نصب Go)
 هر بار که تغییرات به شاخه `main` push شوند، یک تگ `v*.*.*` ساخته شود یا اکشن `Build and Release` به‌صورت دستی اجرا شود، GitHub Actions به‌صورت خودکار کد را کامپایل کرده و فایل‌های آماده اجرا را در بخش **Releases** قرار می‌دهد:
-- `RelayServer-1.1.0-Linux-amd64` (باینری مستقیم برای اکثر سرورهای Ubuntu)
-- `RelayServer-1.1.0-Linux-arm64` (باینری مستقیم برای سرورهای ARM)
-- `RelayServer-1.1.0-Linux-amd64.tar.gz` و `RelayServer-1.1.0-Linux-arm64.tar.gz` (بسته کامل شامل فایل‌های استقرار و مستندات)
-- فایل‌های `.sha256` برای راستی‌آزمایی سلامت فایل
+- `RelayServer-1.2.0-Linux-amd64` (باینری مستقیم برای اکثر سرورهای Ubuntu)
+- `RelayServer-1.2.0-Linux-amd64.tar.gz` (بسته کامل شامل فایل‌های استقرار و مستندات)
+- فایل `.sha256` برای راستی‌آزمایی سلامت فایل
 
 ```bash
 # دانلود مستقیم و اجرا روی سرور Ubuntu
-chmod +x RelayServer-1.1.0-Linux-amd64
-mkdir -p bin && mv RelayServer-1.1.0-Linux-amd64 bin/relayserver
+chmod +x RelayServer-1.2.0-Linux-amd64
+mkdir -p bin && mv RelayServer-1.2.0-Linux-amd64 bin/relayserver
 sudo bash deploy/install.sh
 ```
 

@@ -21,8 +21,9 @@ type Server struct {
 	store          *store.Store
 	logger         *slog.Logger
 	startedAt      time.Time
-	regLimiter     *ratelimit.FixedWindow
-	contactLimiter *ratelimit.FixedWindow
+	regLimiter        *ratelimit.FixedWindow
+	contactLimiter    *ratelimit.FixedWindow
+	callSignalLimiter *ratelimit.FixedWindow
 
 	clientsMu sync.RWMutex
 	clients   map[string]*wsClient
@@ -49,8 +50,9 @@ func New(cfg *config.Config, st *store.Store, logger *slog.Logger) (*Server, err
 		store:          st,
 		logger:         logger,
 		startedAt:      time.Now(),
-		regLimiter:     ratelimit.NewFixedWindow(cfg.RegisterRatePerHour, time.Hour),
-		contactLimiter: ratelimit.NewFixedWindow(cfg.ContactReqRatePerHour, time.Hour),
+		regLimiter:        ratelimit.NewFixedWindow(cfg.RegisterRatePerHour, time.Hour),
+		contactLimiter:    ratelimit.NewFixedWindow(cfg.ContactReqRatePerHour, time.Hour),
+		callSignalLimiter: ratelimit.NewFixedWindow(cfg.CallSignalRatePerMin, time.Minute),
 		clients:        make(map[string]*wsClient),
 		calls:          make(map[string]*activeCall),
 		bgCancel:       bgCancel,
@@ -141,6 +143,7 @@ func (s *Server) cleanupLoop(ctx context.Context) {
 		case <-ticker.C:
 			s.regLimiter.Cleanup()
 			s.contactLimiter.Cleanup()
+			s.callSignalLimiter.Cleanup()
 			s.cleanupExpiredBlobs(ctx)
 		}
 	}

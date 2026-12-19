@@ -92,6 +92,8 @@ const WS_EVENTS = [
   'missed_call',
   'event_ack',
   'ice_candidate',
+  'call:renegotiate',
+  'call:ice_restart',
   'presence_snapshot',
   'presence',
   'contact_request',
@@ -111,7 +113,7 @@ export default function App() {
               <Server className="w-5 h-5" />
             </div>
             <div>
-              <h1 className="text-lg font-bold leading-snug">RelayServer — نسخه 1.1.0</h1>
+              <h1 className="text-lg font-bold leading-snug">RelayServer — نسخه 1.2.0</h1>
               <p className="text-xs text-[#5c6773]">
                 سرور پیام‌رسان و تماس صوتی خصوصی (Go + SQLite بدون cgo + WebSocket + coturn + فونت Vazirmatn)
               </p>
@@ -171,7 +173,7 @@ export default function App() {
               <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-[#dfe4ea]">
                 <div>
                   <h2 className="text-base font-bold">وضعیت سرور پیام‌رسان خصوصی</h2>
-                  <p className="text-xs text-[#5c6773] mt-0.5">نسخه: 1.1.0 | زمان فعالیت: — (داده زنده از سرور Go)</p>
+                  <p className="text-xs text-[#5c6773] mt-0.5">نسخه: 1.2.0 | زمان فعالیت: — (داده زنده از سرور Go)</p>
                 </div>
                 <span className="inline-flex items-center gap-2 px-3 py-1 rounded-full text-xs font-semibold bg-[#e5e9ef] text-[#5c6773]">
                   <span className="w-2.5 h-2.5 rounded-full bg-current" />
