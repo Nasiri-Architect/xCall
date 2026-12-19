@@ -22,31 +22,44 @@ permissions:
 
 jobs:
   resolve-version:
-    name: Resolve Release Version
+    name: Resolve Version and Layout
     runs-on: ubuntu-latest
     outputs:
-      ver: ${{ steps.version.outputs.ver }}
-      tag: ${{ steps.version.outputs.tag }}
+      ver: ${{ steps.meta.outputs.ver }}
+      tag: ${{ steps.meta.outputs.tag }}
+      workdir: ${{ steps.meta.outputs.workdir }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Determine and validate SemVer
-        id: version
+      - name: Detect Go project directory and SemVer
+        id: meta
         shell: bash
         run: |
+          if [[ -f "relayserver/go.mod" ]]; then
+            WORKDIR="relayserver"
+          elif [[ -f "go.mod" ]]; then
+            WORKDIR="."
+          else
+            echo "Could not find go.mod in repo root or relayserver/." >&2
+            exit 1
+          fi
+
           if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
             RAW_VER="${GITHUB_REF#refs/tags/v}"
           elif [[ -n "${{ inputs.version }}" ]]; then
             RAW_VER="${{ inputs.version }}"
             RAW_VER="${RAW_VER#v}"
           else
-            RAW_VER="$(sed -n 's/^var Version = "\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)"$/\1/p' internal/config/config.go | head -n 1)"
+            RAW_VER="$(sed -n 's/^var Version = "\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)"$/\1/p' "${WORKDIR}/internal/config/config.go" | head -n 1)"
           fi
+
           if [[ ! "${RAW_VER}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             echo "Invalid SemVer version: '${RAW_VER}'" >&2
             exit 1
           fi
+
+          echo "workdir=${WORKDIR}" >> "$GITHUB_OUTPUT"
           echo "ver=${RAW_VER}" >> "$GITHUB_OUTPUT"
           echo "tag=v${RAW_VER}" >> "$GITHUB_OUTPUT"
 
@@ -66,10 +79,11 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version: "1.23"
-          cache: true
+          cache: false
 
       - name: Ensure embedded Vazirmatn font files exist
         shell: bash
+        working-directory: ${{ needs.resolve-version.outputs.workdir }}
         run: |
           FONT_DIR="internal/status/fonts"
           mkdir -p "$FONT_DIR"
@@ -85,10 +99,12 @@ jobs:
           done
 
       - name: Resolve Go module dependencies (go mod tidy)
+        working-directory: ${{ needs.resolve-version.outputs.workdir }}
         run: go mod tidy
 
       - name: Run go vet and automated tests
         if: matrix.goarch == 'amd64'
+        working-directory: ${{ needs.resolve-version.outputs.workdir }}
         run: |
           go vet ./...
           CGO_ENABLED=0 go test -count=1 ./...
@@ -98,29 +114,34 @@ jobs:
           CGO_ENABLED: "0"
           GOOS: linux
           GOARCH: ${{ matrix.goarch }}
+          VERSION: ${{ needs.resolve-version.outputs.ver }}
+          WORKDIR: ${{ needs.resolve-version.outputs.workdir }}
         run: |
-          VERSION="${{ needs.resolve-version.outputs.ver }}"
+          OUT_DIR="${GITHUB_WORKSPACE}/release-out-${{ matrix.goarch }}"
           BIN_NAME="RelayServer-${VERSION}-Linux-${{ matrix.goarch }}"
           ARCHIVE_NAME="${BIN_NAME}.tar.gz"
-          mkdir -p dist
+          PKG_DIR="$(mktemp -d)"
 
-          go build -trimpath \
-            -ldflags "-s -w -X github.com/example/relayserver/internal/config.Version=${VERSION}" \
-            -o "dist/relayserver" ./cmd/server
+          mkdir -p "$OUT_DIR"
 
-          cp "dist/relayserver" "${BIN_NAME}"
-          cp -r deploy docs README.md CHANGELOG.md LICENSE dist/
-          tar -czf "${ARCHIVE_NAME}" -C dist .
-          sha256sum "${BIN_NAME}" "${ARCHIVE_NAME}" > "${BIN_NAME}.sha256"
+          (
+            cd "$WORKDIR"
+            go build -trimpath \
+              -ldflags "-s -w -X github.com/example/relayserver/internal/config.Version=${VERSION}" \
+              -o "${PKG_DIR}/relayserver" ./cmd/server
+            cp -r deploy docs README.md CHANGELOG.md LICENSE "${PKG_DIR}/"
+          )
+
+          cp "${PKG_DIR}/relayserver" "${OUT_DIR}/${BIN_NAME}"
+          tar -czf "${OUT_DIR}/${ARCHIVE_NAME}" -C "${PKG_DIR}" .
+          (cd "$OUT_DIR" && sha256sum "${BIN_NAME}" "${ARCHIVE_NAME}" > "${BIN_NAME}.sha256")
+          rm -rf "$PKG_DIR"
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
         with:
           name: relayserver-linux-${{ matrix.goarch }}
-          path: |
-            RelayServer-*-Linux-${{ matrix.goarch }}
-            RelayServer-*-Linux-${{ matrix.goarch }}.tar.gz
-            RelayServer-*-Linux-${{ matrix.goarch }}.sha256
+          path: release-out-${{ matrix.goarch }}/*
 
   release:
     name: Publish GitHub Release
