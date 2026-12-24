@@ -22,7 +22,9 @@ const FILE_TREE = `relayserver/
 │   └── relayserver.service
 ├── docs/API.md
 ├── internal/
-│   ├── auth/auth.go
+│   ├── auth/
+│   │   ├── auth.go
+│   │   └── auth_test.go
 │   ├── config/config.go
 │   ├── ratelimit/limiter.go
 │   ├── server/
@@ -55,9 +57,9 @@ const FILE_TREE = `relayserver/
 └── README.md`;
 
 const HTTP_ENDPOINTS = [
-  { method: 'POST', path: '/register', auth: 'بدون احراز هویت (Rate Limited)', desc: 'ثبت‌نام و دریافت کد ۵ حرفی، auth_token و ذخیره کلیدهای عمومی Ed25519/X25519' },
+  { method: 'POST', path: '/register', auth: 'بدون احراز هویت (Rate Limited)', desc: 'ثبت‌نام و دریافت کد ۶ حرفی (سازگار با کدهای ۵ حرفی قدیمی)، auth_token و ذخیره کلیدهای عمومی Ed25519/X25519' },
   { method: 'GET', path: '/users/{code}/keys', auth: 'Bearer Token', desc: 'دریافت کلیدهای عمومی فقط برای مخاطب تأییدشده یا خود کاربر' },
-  { method: 'POST', path: '/contacts/request', auth: 'Bearer Token', desc: 'ارسال درخواست مخاطب با پاسخ یکنواخت ۲٠۲ (ضد حدس کد)' },
+  { method: 'POST', path: '/contacts/request', auth: 'Bearer Token', desc: 'ارسال درخواست مخاطب با sender_name/sender_bio اختیاری و پاسخ یکنواخت ۲٠۲ (ضد حدس کد)' },
   { method: 'POST', path: '/contacts/accept', auth: 'Bearer Token', desc: 'تأیید درخواست مخاطب و اعلان آنی در WebSocket' },
   { method: 'POST', path: '/contacts/reject', auth: 'Bearer Token', desc: 'رد یا لغو درخواست در انتظار' },
   { method: 'GET', path: '/contacts', auth: 'Bearer Token', desc: 'لیست مخاطبان تأییدشده و وضعیت آنلاین/آفلاین' },

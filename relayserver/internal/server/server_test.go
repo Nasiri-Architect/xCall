@@ -7,6 +7,7 @@ import (
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha1"
+	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"io"
@@ -17,7 +18,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
+	"github.com/example/relayserver/internal/auth"
 	"github.com/example/relayserver/internal/config"
 	"github.com/example/relayserver/internal/store"
 	"github.com/gorilla/websocket"
@@ -27,6 +30,7 @@ type testEnv struct {
 	srv    *Server
 	ts     *httptest.Server
 	client *http.Client
+	dbPath string
 }
 
 func newTestEnv(t *testing.T, ringTimeout time.Duration, regLimit int) *testEnv {
@@ -79,7 +83,7 @@ func newTestEnv(t *testing.T, ringTimeout time.Duration, regLimit int) *testEnv 
 		_ = st.Close()
 	})
 
-	return &testEnv{srv: srv, ts: ts, client: ts.Client()}
+	return &testEnv{srv: srv, ts: ts, client: ts.Client(), dbPath: cfg.DBPath}
 }
 
 func (e *testEnv) register(t *testing.T) registerResponse {
@@ -570,4 +574,298 @@ func TestActiveCallRenegotiateICERestartAndLargeVideoSDP(t *testing.T) {
 	// Clean call teardown using existing call_end frame.
 	_ = wsB.WriteJSON(map[string]any{"type": "call_end", "call_id": callID, "reason": "hangup"})
 	_ = readEventType(t, wsA, "call_end", 2*time.Second)
+}
+
+func formatHyphenated(code string) string {
+	if len(code) == 6 {
+		return code[:3] + "-" + code[3:]
+	}
+	return code
+}
+
+func (e *testEnv) seedLegacyUser(t *testing.T, code, token string) {
+	t.Helper()
+	db, err := sql.Open("sqlite", e.dbPath)
+	if err != nil {
+		t.Fatalf("open db for legacy seed: %v", err)
+	}
+	defer db.Close()
+	edPub, _, _ := ed25519.GenerateKey(rand.Reader)
+	xPub := make([]byte, 32)
+	_, _ = rand.Read(xPub)
+	now := time.Now().UnixMilli()
+	_, err = db.Exec(
+		`INSERT INTO users (code, token_hash, ed25519_pub, x25519_pub, created_at, last_seen)
+		 VALUES (?, ?, ?, ?, ?, ?)`,
+		code, auth.HashToken(token),
+		base64.StdEncoding.EncodeToString(edPub),
+		base64.StdEncoding.EncodeToString(xPub),
+		now, now,
+	)
+	if err != nil {
+		t.Fatalf("seed legacy user %s: %v", code, err)
+	}
+}
+
+func TestContactRequestProfileMetadataAndWS(t *testing.T) {
+	env := newTestEnv(t, 30*time.Second, 20)
+	s1 := env.register(t)
+	s2 := env.register(t)
+	s3 := env.register(t)
+	s4 := env.register(t)
+	target := env.register(t)
+
+	wsTarget := env.dialWS(t, target.AuthToken)
+	_ = readEventType(t, wsTarget, "presence_snapshot", 2*time.Second)
+
+	// 1. Code only
+	r := env.doJSON(t, "POST", "/contacts/request", s1.AuthToken, map[string]any{
+		"code": target.Code,
+	})
+	_ = r.Body.Close()
+	if r.StatusCode != http.StatusAccepted {
+		t.Fatalf("code-only request expected 202, got %d", r.StatusCode)
+	}
+	ev1 := readEventType(t, wsTarget, "contact_request", 2*time.Second)
+	if ev1["from"] != s1.Code || ev1["sender_name"] != nil || ev1["sender_bio"] != nil {
+		t.Fatalf("unexpected ws event 1: %+v", ev1)
+	}
+
+	// 2. Code + sender_name only
+	r = env.doJSON(t, "POST", "/contacts/request", s2.AuthToken, map[string]any{
+		"code":        formatHyphenated(target.Code),
+		"sender_name": "  Masoud Kamali  ",
+	})
+	_ = r.Body.Close()
+	if r.StatusCode != http.StatusAccepted {
+		t.Fatalf("code+sender_name request expected 202, got %d", r.StatusCode)
+	}
+	ev2 := readEventType(t, wsTarget, "contact_request", 2*time.Second)
+	if ev2["from"] != s2.Code || ev2["sender_name"] != "Masoud Kamali" || ev2["sender_bio"] != nil {
+		t.Fatalf("unexpected ws event 2: %+v", ev2)
+	}
+
+	// 3. Code + sender_name + sender_bio (with over-long values truncated safely)
+	longName := strings.Repeat("الف", 60) // 180 runes -> clamped to 120
+	longBio := strings.Repeat("ب", 240)    // 240 runes -> clamped to 200
+	r = env.doJSON(t, "POST", "/contacts/request", s3.AuthToken, map[string]any{
+		"code":        strings.ToLower(formatHyphenated(target.Code)),
+		"sender_name": " " + longName + " ",
+		"sender_bio":  " " + longBio + " ",
+	})
+	_ = r.Body.Close()
+	if r.StatusCode != http.StatusAccepted {
+		t.Fatalf("code+name+bio request expected 202, got %d", r.StatusCode)
+	}
+	ev3 := readEventType(t, wsTarget, "contact_request", 2*time.Second)
+	gotName, _ := ev3["sender_name"].(string)
+	gotBio, _ := ev3["sender_bio"].(string)
+	if utf8.RuneCountInString(gotName) != store.MaxSenderNameRunes || utf8.RuneCountInString(gotBio) != store.MaxSenderBioRunes {
+		t.Fatalf("expected truncated rune counts 120/200, got %d/%d", utf8.RuneCountInString(gotName), utf8.RuneCountInString(gotBio))
+	}
+
+	// 4. Code + explicit nulls
+	r = env.doJSON(t, "POST", "/contacts/request", s4.AuthToken, map[string]any{
+		"code":        target.Code,
+		"sender_name": nil,
+		"sender_bio":  nil,
+	})
+	_ = r.Body.Close()
+	if r.StatusCode != http.StatusAccepted {
+		t.Fatalf("code+nulls request expected 202, got %d", r.StatusCode)
+	}
+	ev4 := readEventType(t, wsTarget, "contact_request", 2*time.Second)
+	if ev4["from"] != s4.Code || ev4["sender_name"] != nil || ev4["sender_bio"] != nil {
+		t.Fatalf("unexpected ws event 4: %+v", ev4)
+	}
+
+	// 5. Non-string sender_name must be rejected with 400 invalid_json
+	r = env.doJSON(t, "POST", "/contacts/request", s1.AuthToken, map[string]any{
+		"code":        target.Code,
+		"sender_name": 12345,
+	})
+	_ = r.Body.Close()
+	if r.StatusCode != http.StatusBadRequest {
+		t.Fatalf("non-string sender_name expected 400, got %d", r.StatusCode)
+	}
+
+	// Verify GET /contacts/requests returns sender_name and sender_bio
+	listResp := env.doJSON(t, "GET", "/contacts/requests", target.AuthToken, nil)
+	defer listResp.Body.Close()
+	if listResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /contacts/requests expected 200, got %d", listResp.StatusCode)
+	}
+	var listed struct {
+		Incoming []struct {
+			Code       string  `json:"code"`
+			CreatedAt  int64   `json:"created_at"`
+			SenderName *string `json:"sender_name"`
+			SenderBio  *string `json:"sender_bio"`
+		} `json:"incoming"`
+	}
+	if err := json.NewDecoder(listResp.Body).Decode(&listed); err != nil {
+		t.Fatal(err)
+	}
+	if len(listed.Incoming) != 4 {
+		t.Fatalf("expected 4 incoming requests, got %d", len(listed.Incoming))
+	}
+	byCode := map[string]struct {
+		name *string
+		bio  *string
+	}{}
+	for _, item := range listed.Incoming {
+		byCode[item.Code] = struct {
+			name *string
+			bio  *string
+		}{name: item.SenderName, bio: item.SenderBio}
+	}
+	if byCode[s2.Code].name == nil || *byCode[s2.Code].name != "Masoud Kamali" || byCode[s2.Code].bio != nil {
+		t.Fatalf("unexpected s2 metadata in GET /contacts/requests: %+v", byCode[s2.Code])
+	}
+	if byCode[s4.Code].name != nil || byCode[s4.Code].bio != nil {
+		t.Fatalf("expected nil metadata for s4, got %+v", byCode[s4.Code])
+	}
+}
+
+func TestSixCharAndLegacyFiveCharCodesEndToEnd(t *testing.T) {
+	env := newTestEnv(t, 30*time.Second, 20)
+	a := env.register(t)
+	b := env.register(t)
+
+	// New registrations must produce 6-character codes from CodeAlphabet.
+	for _, u := range []registerResponse{a, b} {
+		if len(u.Code) != 6 {
+			t.Fatalf("expected 6-char registered code, got %q", u.Code)
+		}
+		for _, ch := range u.Code {
+			if !strings.ContainsRune(auth.CodeAlphabet, ch) {
+				t.Fatalf("registered code %q contains disallowed char %q", u.Code, ch)
+			}
+		}
+	}
+
+	// Seed a legacy 5-char account R9T4W.
+	legacyCode := "R9T4W"
+	legacyToken := "legacy-5char-token-value-123456"
+	env.seedLegacyUser(t, legacyCode, legacyToken)
+
+	// Request using lowercase hyphenated 6-char code and accept using uppercase hyphenated code.
+	bHyphenUpper := formatHyphenated(b.Code)
+	bHyphenLower := strings.ToLower(bHyphenUpper)
+	aHyphenUpper := formatHyphenated(a.Code)
+
+	r := env.doJSON(t, "POST", "/contacts/request", a.AuthToken, map[string]any{"code": bHyphenLower, "sender_name": "Sender A"})
+	_ = r.Body.Close()
+	if r.StatusCode != http.StatusAccepted {
+		t.Fatalf("request with %q expected 202, got %d", bHyphenLower, r.StatusCode)
+	}
+	r = env.doJSON(t, "POST", "/contacts/accept", b.AuthToken, map[string]any{"code": aHyphenUpper})
+	_ = r.Body.Close()
+	if r.StatusCode != http.StatusOK {
+		t.Fatalf("accept with %q expected 200, got %d", aHyphenUpper, r.StatusCode)
+	}
+
+	// Fetch keys with hyphenated, lowercase hyphenated, and canonical 6-char forms.
+	for _, variant := range []string{bHyphenUpper, bHyphenLower, b.Code} {
+		kResp := env.doJSON(t, "GET", "/users/"+variant+"/keys", a.AuthToken, nil)
+		_ = kResp.Body.Close()
+		if kResp.StatusCode != http.StatusOK {
+			t.Fatalf("GET /users/%s/keys expected 200, got %d", variant, kResp.StatusCode)
+		}
+	}
+
+	// Upload blob using lowercase hyphenated X-Recipient header.
+	req, _ := http.NewRequest("POST", env.ts.URL+"/blobs", bytes.NewReader([]byte("enc-blob")))
+	req.Header.Set("Authorization", "Bearer "+a.AuthToken)
+	req.Header.Set("X-Recipient", bHyphenLower)
+	req.Header.Set("X-Blob-Kind", "file")
+	upResp, err := env.client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = upResp.Body.Close()
+	if upResp.StatusCode != http.StatusCreated {
+		t.Fatalf("POST /blobs with X-Recipient=%s expected 201, got %d", bHyphenLower, upResp.StatusCode)
+	}
+
+	// Link A (6-char) <-> R9T4W (legacy 5-char).
+	r = env.doJSON(t, "POST", "/contacts/request", a.AuthToken, map[string]any{"code": legacyCode})
+	_ = r.Body.Close()
+	if r.StatusCode != http.StatusAccepted {
+		t.Fatalf("request to legacy %s expected 202, got %d", legacyCode, r.StatusCode)
+	}
+	r = env.doJSON(t, "POST", "/contacts/accept", legacyToken, map[string]any{"code": aHyphenUpper})
+	_ = r.Body.Close()
+	if r.StatusCode != http.StatusOK {
+		t.Fatalf("legacy accept with %s expected 200, got %d", aHyphenUpper, r.StatusCode)
+	}
+	kResp := env.doJSON(t, "GET", "/users/"+legacyCode+"/keys", a.AuthToken, nil)
+	_ = kResp.Body.Close()
+	if kResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /users/%s/keys expected 200, got %d", legacyCode, kResp.StatusCode)
+	}
+
+	// WS routing works seamlessly with hyphenated 6-char and legacy 5-char peer codes.
+	wsA := env.dialWS(t, a.AuthToken)
+	wsB := env.dialWS(t, b.AuthToken)
+	wsLegacy := env.dialWS(t, legacyToken)
+	_ = readEventType(t, wsA, "presence_snapshot", 2*time.Second)
+	_ = readEventType(t, wsB, "presence_snapshot", 2*time.Second)
+	_ = readEventType(t, wsLegacy, "presence_snapshot", 2*time.Second)
+
+	ct := base64.StdEncoding.EncodeToString([]byte("hi-b"))
+	_ = wsA.WriteJSON(map[string]any{"type": "message_send", "client_msg_id": "m-b-hyph", "to": bHyphenLower, "kind": "text", "ciphertext": ct})
+	rcvB := readEventType(t, wsB, "message_receive", 2*time.Second)
+	if rcvB["from"] != a.Code {
+		t.Fatalf("expected from=%s, got %+v", a.Code, rcvB)
+	}
+	_ = wsA.WriteJSON(map[string]any{"type": "message_send", "client_msg_id": "m-leg", "to": legacyCode, "kind": "text", "ciphertext": ct})
+	rcvL := readEventType(t, wsLegacy, "message_receive", 2*time.Second)
+	if rcvL["from"] != a.Code {
+		t.Fatalf("expected from=%s on legacy WS, got %+v", a.Code, rcvL)
+	}
+
+	// Block, unblock, and delete using hyphenated codes.
+	r = env.doJSON(t, "POST", "/contacts/block", a.AuthToken, map[string]any{"code": bHyphenUpper})
+	_ = r.Body.Close()
+	if r.StatusCode != http.StatusOK {
+		t.Fatalf("block with %s expected 200, got %d", bHyphenUpper, r.StatusCode)
+	}
+	r = env.doJSON(t, "DELETE", "/contacts/block/"+bHyphenLower, a.AuthToken, nil)
+	_ = r.Body.Close()
+	if r.StatusCode != http.StatusOK {
+		t.Fatalf("unblock with %s expected 200, got %d", bHyphenLower, r.StatusCode)
+	}
+	r = env.doJSON(t, "DELETE", "/contacts/"+strings.ToLower(legacyCode), a.AuthToken, nil)
+	_ = r.Body.Close()
+	if r.StatusCode != http.StatusOK {
+		t.Fatalf("delete legacy contact expected 200, got %d", r.StatusCode)
+	}
+
+	// Invalid codes must return HTTP 400 invalid_code across all REST routes.
+	invalidCodes := []string{"R9-T4W7", "R9T-4W", "R9T-4W0", "ABCD"}
+	for _, bad := range invalidCodes {
+		checks := []struct {
+			method string
+			path   string
+			body   any
+		}{
+			{"GET", "/users/" + bad + "/keys", nil},
+			{"POST", "/contacts/request", map[string]any{"code": bad}},
+			{"POST", "/contacts/accept", map[string]any{"code": bad}},
+			{"POST", "/contacts/reject", map[string]any{"code": bad}},
+			{"DELETE", "/contacts/" + bad, nil},
+			{"POST", "/contacts/block", map[string]any{"code": bad}},
+			{"DELETE", "/contacts/block/" + bad, nil},
+		}
+		for _, chk := range checks {
+			resp := env.doJSON(t, chk.method, chk.path, a.AuthToken, chk.body)
+			var errOut map[string]string
+			_ = json.NewDecoder(resp.Body).Decode(&errOut)
+			_ = resp.Body.Close()
+			if resp.StatusCode != http.StatusBadRequest || errOut["error"] != "invalid_code" {
+				t.Errorf("%s %s (code=%q): got status=%d err=%q, want 400 invalid_code", chk.method, chk.path, bad, resp.StatusCode, errOut["error"])
+			}
+		}
+	}
 }

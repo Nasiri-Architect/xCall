@@ -28,6 +28,12 @@ type codeRequest struct {
 	Code string `json:"code"`
 }
 
+type contactRequestPayload struct {
+	Code       string  `json:"code"`
+	SenderName *string `json:"sender_name"`
+	SenderBio  *string `json:"sender_bio"`
+}
+
 type contactView struct {
 	Code       string `json:"code"`
 	Online     bool   `json:"online"`
@@ -162,7 +168,7 @@ func (s *Server) handleContactRequest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var req codeRequest
+	var req contactRequestPayload
 	if err := decodeJSON(w, r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_json")
 		return
@@ -177,7 +183,10 @@ func (s *Server) handleContactRequest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	created, err := s.store.CreateContactRequest(r.Context(), me.Code, targetCode)
+	senderName := store.SanitizeOptionalText(req.SenderName, store.MaxSenderNameRunes)
+	senderBio := store.SanitizeOptionalText(req.SenderBio, store.MaxSenderBioRunes)
+
+	created, err := s.store.CreateContactRequest(r.Context(), me.Code, targetCode, senderName, senderBio)
 	if err != nil {
 		if errors.Is(err, store.ErrAlreadyContacts) {
 			writeJSON(w, http.StatusOK, map[string]string{"status": "already_contacts"})
@@ -190,9 +199,11 @@ func (s *Server) handleContactRequest(w http.ResponseWriter, r *http.Request) {
 
 	if created {
 		s.sendJSON(targetCode, map[string]any{
-			"type": "contact_request",
-			"from": me.Code,
-			"ts":   time.Now().UnixMilli(),
+			"type":        "contact_request",
+			"from":        me.Code,
+			"ts":          time.Now().UnixMilli(),
+			"sender_name": senderName,
+			"sender_bio":  senderBio,
 		})
 	}
 

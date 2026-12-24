@@ -10,8 +10,12 @@ This document specifies every HTTP endpoint and WebSocket message frame exposed 
   ```http
   Authorization: Bearer <auth_token>
   ```
-- **User Code Format**: 5 uppercase characters from the unambiguous alphabet:
-  `23456789ABCDEFGHJKMNPQRSTUVWXYZ` (excludes `O`, `0`, `I`, `1`, `L`).
+- **User Code Format**:
+  - New registrations (`POST /register`) generate canonical **6-character** uppercase codes from the unambiguous alphabet:
+    `23456789ABCDEFGHJKMNPQRSTUVWXYZ` (excludes `O`, `0`, `I`, `1`, `L`), e.g. `R9T4W7`.
+  - Display format `XXX-XXX` (e.g. `R9T-4W7`, case-insensitive) and legacy **5-character** codes (e.g. `R9T4W`) are accepted across all REST routes, `/blobs` headers, and WebSocket peer-code fields. Hyphens are stripped after strict validation:
+    `^(?:[23456789ABCDEFGHJKMNPQRSTUVWXYZ]{5}|[23456789ABCDEFGHJKMNPQRSTUVWXYZ]{6}|[23456789ABCDEFGHJKMNPQRSTUVWXYZ]{3}-[23456789ABCDEFGHJKMNPQRSTUVWXYZ]{3})$`
+  - Invalid formats (e.g. `R9-T4W7`, `R9T-4W`, `R9T-4W0`, `ABCD`) return HTTP `400` `{ "error": "invalid_code" }`.
 - **Timestamps**: Unix epoch milliseconds (`int64`).
 - **Zero-Knowledge Relay**: The server never inspects, decrypts, or logs message ciphertexts, SDP payloads, or blob contents. Clients perform all E2EE (X25519 key agreement + Ed25519 signatures + AEAD).
 - **Error Format**: All HTTP errors return JSON:
@@ -38,7 +42,7 @@ Unauthenticated. Rate-limited per IP (`REGISTER_RATE_LIMIT_PER_HOUR`, default `5
 **Response — `201 Created`**
 ```json
 {
-  "code": "K7M2P",
+  "code": "K7M2P9",
   "auth_token": "8uF3...43-char-base64url-token...",
   "ed25519_public_key": "<canonical base64>",
   "x25519_public_key": "<canonical base64>",
@@ -76,9 +80,13 @@ Authenticated. Allowed only for your own code or an **accepted, non-blocked** co
 Authenticated. Rate-limited per user (`CONTACT_REQ_RATE_LIMIT_PER_HOUR`, default `10/hour`).
 Returns a uniform `202 Accepted` response even if the target code does not exist or has blocked you, preventing code enumeration.
 
-**Request**
+**Request** (`sender_name` and `sender_bio` are optional and nullable; trimmed, empty converted to `null`, safely rune-truncated to max `120` and `200` chars; strictly scoped to the recipient of this request)
 ```json
-{ "code": "R9T4W" }
+{
+  "code": "R9T-4W7",
+  "sender_name": "Masoud Kamali",
+  "sender_bio": "Hello"
+}
 ```
 
 **Response — `202 Accepted`** (or `200 OK` if already accepted)
@@ -109,10 +117,20 @@ Returns a uniform `202 Accepted` response even if the target code does not exist
 ```json
 {
   "incoming": [
-    { "code": "N5H8Q", "created_at": 1766100200000 }
+    {
+      "code": "N5H8Q2",
+      "created_at": 1766100200000,
+      "sender_name": "Masoud Kamali",
+      "sender_bio": "Hello"
+    }
   ],
   "outgoing": [
-    { "code": "P3V6X", "created_at": 1766100210000 }
+    {
+      "code": "P3V6X9",
+      "created_at": 1766100210000,
+      "sender_name": null,
+      "sender_bio": null
+    }
   ]
 }
 ```
@@ -157,7 +175,7 @@ Authenticated. Raw binary request body (do **not** use multipart/form-data). Cli
 **Headers**
 - `Authorization: Bearer <auth_token>`
 - `Content-Type: application/octet-stream`
-- `X-Recipient: <5-char accepted contact code>`
+- `X-Recipient: <6-char (or XXX-XXX) or legacy 5-char accepted contact code>`
 - `X-Blob-Kind: file` or `voice` (optional, defaults to `file`)
 
 **Response — `201 Created`**
@@ -301,10 +319,17 @@ Server → Client (on contact state change):
 ### Contact Notifications
 Server → Client:
 ```json
-{ "type": "contact_request", "from": "N5H8Q", "ts": 1766100200000 }
+{
+  "type": "contact_request",
+  "from": "N5H8Q2",
+  "ts": 1766100200000,
+  "sender_name": "Masoud Kamali",
+  "sender_bio": "Hello"
+}
 ```
+(`sender_name` and `sender_bio` are `null` when not provided.)
 ```json
-{ "type": "contact_accepted", "code": "N5H8Q", "online": true, "ts": 1766100250000 }
+{ "type": "contact_accepted", "code": "N5H8Q2", "online": true, "ts": 1766100250000 }
 ```
 
 ### Encrypted Messaging

@@ -12,14 +12,21 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"regexp"
 	"strings"
 )
 
 // CodeAlphabet excludes ambiguous characters: O, 0, I, 1, L.
 const CodeAlphabet = "23456789ABCDEFGHJKMNPQRSTUVWXYZ"
 
-// CodeLength is the fixed length of every user code.
-const CodeLength = 5
+// CodeLength is the canonical length of newly generated user codes.
+const CodeLength = 6
+
+// LegacyCodeLength is the length of existing v1.0/v1.1 user codes.
+const LegacyCodeLength = 5
+
+// userCodePattern accepts legacy 5-char codes, canonical 6-char codes, and hyphenated XXX-XXX display codes.
+var userCodePattern = regexp.MustCompile(`^(?:[23456789ABCDEFGHJKMNPQRSTUVWXYZ]{5}|[23456789ABCDEFGHJKMNPQRSTUVWXYZ]{6}|[23456789ABCDEFGHJKMNPQRSTUVWXYZ]{3}-[23456789ABCDEFGHJKMNPQRSTUVWXYZ]{3})$`)
 
 const (
 	// TokenRawBytes yields a 43-character base64url authentication token.
@@ -34,7 +41,7 @@ var (
 	ErrInvalidUUID      = errors.New("invalid identifier format")
 )
 
-// GenerateUserCode creates a cryptographically random 5-character code using CodeAlphabet.
+// GenerateUserCode creates a cryptographically random 6-character canonical code using CodeAlphabet.
 func GenerateUserCode() (string, error) {
 	maxIdx := big.NewInt(int64(len(CodeAlphabet)))
 	b := make([]byte, CodeLength)
@@ -48,18 +55,15 @@ func GenerateUserCode() (string, error) {
 	return string(b), nil
 }
 
-// NormalizeAndValidateCode uppercases input, strips outer spaces, and ensures every rune is in CodeAlphabet.
+// NormalizeAndValidateCode trims whitespace, uppercases input, validates against legacy 5-char,
+// canonical 6-char, or hyphenated XXX-XXX format using CodeAlphabet, and strips '-' to return
+// the canonical code (XXXXX or XXXXXX).
 func NormalizeAndValidateCode(raw string) (string, error) {
 	code := strings.ToUpper(strings.TrimSpace(raw))
-	if len(code) != CodeLength {
+	if !userCodePattern.MatchString(code) {
 		return "", ErrInvalidCode
 	}
-	for i := 0; i < len(code); i++ {
-		if !strings.ContainsRune(CodeAlphabet, rune(code[i])) {
-			return "", ErrInvalidCode
-		}
-	}
-	return code, nil
+	return strings.ReplaceAll(code, "-", ""), nil
 }
 
 // GenerateToken returns a cryptographically random auth token and its SHA-256 hex digest.

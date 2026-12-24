@@ -8,7 +8,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/example/relayserver/internal/auth"
 	_ "modernc.org/sqlite"
@@ -40,10 +42,43 @@ type ContactEntry struct {
 	LastSeen   int64  `json:"last_seen"`
 }
 
-// ContactRequestEntry represents a pending request.
+// ContactRequestEntry represents a pending request with optional sender profile metadata.
 type ContactRequestEntry struct {
+	Code       string  `json:"code"`
+	CreatedAt  int64   `json:"created_at"`
+	SenderName *string `json:"sender_name"`
+	SenderBio  *string `json:"sender_bio"`
+}
+
+// BlockedEntry represents a blocked user code.
+type BlockedEntry struct {
 	Code      string `json:"code"`
 	CreatedAt int64  `json:"created_at"`
+}
+
+const (
+	MaxSenderNameRunes = 120
+	MaxSenderBioRunes  = 200
+)
+
+// SanitizeOptionalText trims outer whitespace, converts empty strings to nil,
+// and truncates safely on UTF-8 rune boundaries to at most maxRunes characters.
+func SanitizeOptionalText(raw *string, maxRunes int) *string {
+	if raw == nil {
+		return nil
+	}
+	trimmed := strings.TrimSpace(*raw)
+	if trimmed == "" {
+		return nil
+	}
+	if utf8.RuneCountInString(trimmed) > maxRunes {
+		runes := []rune(trimmed)
+		trimmed = strings.TrimSpace(string(runes[:maxRunes]))
+		if trimmed == "" {
+			return nil
+		}
+	}
+	return &trimmed
 }
 
 // QueuedMessage stores an opaque encrypted payload until recipient ack.
@@ -152,6 +187,8 @@ CREATE TABLE IF NOT EXISTS contact_requests (
 	requester_code TEXT NOT NULL,
 	target_code TEXT NOT NULL,
 	created_at INTEGER NOT NULL,
+	sender_name TEXT NULL,
+	sender_bio TEXT NULL,
 	PRIMARY KEY (requester_code, target_code),
 	FOREIGN KEY (requester_code) REFERENCES users(code) ON DELETE CASCADE,
 	FOREIGN KEY (target_code) REFERENCES users(code) ON DELETE CASCADE
@@ -228,8 +265,51 @@ CREATE TABLE IF NOT EXISTS blobs (
 CREATE INDEX IF NOT EXISTS idx_blobs_expires ON blobs(expires_at);
 CREATE INDEX IF NOT EXISTS idx_blobs_recipient ON blobs(recipient_code);
 `
-	_, err := s.db.ExecContext(ctx, schema)
-	return err
+	if _, err := s.db.ExecContext(ctx, schema); err != nil {
+		return err
+	}
+	return s.migrateContactRequestColumns(ctx)
+}
+
+func (s *Store) migrateContactRequestColumns(ctx context.Context) error {
+	rows, err := s.db.QueryContext(ctx, `PRAGMA table_info(contact_requests)`)
+	if err != nil {
+		return err
+	}
+	cols := make(map[string]bool)
+	for rows.Next() {
+		var (
+			cid        int
+			name       string
+			colType    string
+			notNull    int
+			defaultVal sql.NullString
+			pk         int
+		)
+		if err := rows.Scan(&cid, &name, &colType, &notNull, &defaultVal, &pk); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		cols[strings.ToLower(name)] = true
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+
+	if !cols["sender_name"] {
+		if _, err := s.db.ExecContext(ctx, `ALTER TABLE contact_requests ADD COLUMN sender_name TEXT NULL`); err != nil {
+			return fmt.Errorf("add contact_requests.sender_name: %w", err)
+		}
+	}
+	if !cols["sender_bio"] {
+		if _, err := s.db.ExecContext(ctx, `ALTER TABLE contact_requests ADD COLUMN sender_bio TEXT NULL`); err != nil {
+			return fmt.Errorf("add contact_requests.sender_bio: %w", err)
+		}
+	}
+	return nil
 }
 
 func orderPair(a, b string) (string, string) {
@@ -239,7 +319,7 @@ func orderPair(a, b string) (string, string) {
 	return b, a
 }
 
-// CreateUser registers a new user with a unique 5-char code and stores only the SHA-256 hash of auth_token.
+// CreateUser registers a new user with a unique 6-char canonical code and stores only the SHA-256 hash of auth_token.
 func (s *Store) CreateUser(ctx context.Context, edPub, xPub string) (user *User, plainToken string, err error) {
 	plainToken, tokenHash, err := auth.GenerateToken()
 	if err != nil {
@@ -301,7 +381,7 @@ func (s *Store) GetUserByToken(ctx context.Context, plainToken string) (*User, e
 	return &u, nil
 }
 
-// GetUserByCode fetches a user record by 5-char code.
+// GetUserByCode fetches a user record by canonical user code (6-char or legacy 5-char).
 func (s *Store) GetUserByCode(ctx context.Context, code string) (*User, error) {
 	var u User
 	err := s.db.QueryRowContext(ctx,
@@ -361,10 +441,11 @@ func (s *Store) IsAcceptedContact(ctx context.Context, a, b string) (bool, error
 	return true, nil
 }
 
-// CreateContactRequest creates a pending contact request from requester to target.
+// CreateContactRequest creates a pending contact request from requester to target with optional
+// recipient-scoped sender profile metadata (senderName, senderBio).
 // Returns (created=true, nil) if a new request was inserted, (false, ErrAlreadyContacts) if already accepted,
 // or (false, nil) silently if target does not exist, already has a pending request, or blocked requester (anti-enumeration).
-func (s *Store) CreateContactRequest(ctx context.Context, requester, target string) (created bool, err error) {
+func (s *Store) CreateContactRequest(ctx context.Context, requester, target string, senderName, senderBio *string) (created bool, err error) {
 	if requester == target {
 		return false, nil
 	}
@@ -393,10 +474,13 @@ func (s *Store) CreateContactRequest(ctx context.Context, requester, target stri
 		return false, err
 	}
 
+	nameVal := nullStringPtr(SanitizeOptionalText(senderName, MaxSenderNameRunes))
+	bioVal := nullStringPtr(SanitizeOptionalText(senderBio, MaxSenderBioRunes))
+
 	nowMs := time.Now().UnixMilli()
 	res, err := s.db.ExecContext(ctx,
-		`INSERT OR IGNORE INTO contact_requests (requester_code, target_code, created_at)
-		 VALUES (?, ?, ?)`, requester, target, nowMs,
+		`INSERT OR IGNORE INTO contact_requests (requester_code, target_code, created_at, sender_name, sender_bio)
+		 VALUES (?, ?, ?, ?, ?)`, requester, target, nowMs, nameVal, bioVal,
 	)
 	if err != nil {
 		return false, err
@@ -406,6 +490,21 @@ func (s *Store) CreateContactRequest(ctx context.Context, requester, target stri
 		return false, err
 	}
 	return affected > 0, nil
+}
+
+func nullStringPtr(s *string) sql.NullString {
+	if s == nil {
+		return sql.NullString{Valid: false}
+	}
+	return sql.NullString{String: *s, Valid: true}
+}
+
+func ptrFromNullString(ns sql.NullString) *string {
+	if !ns.Valid {
+		return nil
+	}
+	v := ns.String
+	return &v
 }
 
 // AcceptContactRequest accepts a pending request sent by requester to target.
@@ -555,7 +654,7 @@ func (s *Store) UnblockUser(ctx context.Context, blocker, blocked string) error 
 }
 
 // ListBlocked returns codes blocked by caller.
-func (s *Store) ListBlocked(ctx context.Context, blocker string) ([]ContactRequestEntry, error) {
+func (s *Store) ListBlocked(ctx context.Context, blocker string) ([]BlockedEntry, error) {
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT blocked_code, created_at FROM blocks WHERE blocker_code = ? ORDER BY created_at DESC`,
 		blocker,
@@ -565,9 +664,9 @@ func (s *Store) ListBlocked(ctx context.Context, blocker string) ([]ContactReque
 	}
 	defer rows.Close()
 
-	out := make([]ContactRequestEntry, 0)
+	out := make([]BlockedEntry, 0)
 	for rows.Next() {
-		var e ContactRequestEntry
+		var e BlockedEntry
 		if err := rows.Scan(&e.Code, &e.CreatedAt); err != nil {
 			return nil, err
 		}
@@ -616,7 +715,8 @@ func (s *Store) ListContactRequests(ctx context.Context, caller string) (incomin
 	outgoing = make([]ContactRequestEntry, 0)
 
 	inRows, err := s.db.QueryContext(ctx,
-		`SELECT requester_code, created_at FROM contact_requests WHERE target_code = ? ORDER BY created_at DESC`,
+		`SELECT requester_code, created_at, sender_name, sender_bio
+		 FROM contact_requests WHERE target_code = ? ORDER BY created_at DESC`,
 		caller,
 	)
 	if err != nil {
@@ -624,10 +724,16 @@ func (s *Store) ListContactRequests(ctx context.Context, caller string) (incomin
 	}
 	defer inRows.Close()
 	for inRows.Next() {
-		var e ContactRequestEntry
-		if err := inRows.Scan(&e.Code, &e.CreatedAt); err != nil {
+		var (
+			e    ContactRequestEntry
+			name sql.NullString
+			bio  sql.NullString
+		)
+		if err := inRows.Scan(&e.Code, &e.CreatedAt, &name, &bio); err != nil {
 			return nil, nil, err
 		}
+		e.SenderName = ptrFromNullString(name)
+		e.SenderBio = ptrFromNullString(bio)
 		incoming = append(incoming, e)
 	}
 	if err := inRows.Err(); err != nil {
@@ -635,7 +741,8 @@ func (s *Store) ListContactRequests(ctx context.Context, caller string) (incomin
 	}
 
 	outRows, err := s.db.QueryContext(ctx,
-		`SELECT target_code, created_at FROM contact_requests WHERE requester_code = ? ORDER BY created_at DESC`,
+		`SELECT target_code, created_at, sender_name, sender_bio
+		 FROM contact_requests WHERE requester_code = ? ORDER BY created_at DESC`,
 		caller,
 	)
 	if err != nil {
@@ -643,10 +750,16 @@ func (s *Store) ListContactRequests(ctx context.Context, caller string) (incomin
 	}
 	defer outRows.Close()
 	for outRows.Next() {
-		var e ContactRequestEntry
-		if err := outRows.Scan(&e.Code, &e.CreatedAt); err != nil {
+		var (
+			e    ContactRequestEntry
+			name sql.NullString
+			bio  sql.NullString
+		)
+		if err := outRows.Scan(&e.Code, &e.CreatedAt, &name, &bio); err != nil {
 			return nil, nil, err
 		}
+		e.SenderName = ptrFromNullString(name)
+		e.SenderBio = ptrFromNullString(bio)
 		outgoing = append(outgoing, e)
 	}
 	if err := outRows.Err(); err != nil {

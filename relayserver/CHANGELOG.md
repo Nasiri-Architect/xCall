@@ -11,23 +11,26 @@ All notable changes to RelayServer follow [Semantic Versioning](https://semver.o
 - **Release Category:** MINOR (backward-compatible new features)
 
 ### New Features
+- Added optional recipient-scoped sender profile metadata (`sender_name`, max 120 chars; `sender_bio`, max 200 chars) on `POST /contacts/request`, persisted via an idempotent SQLite migration (`ALTER TABLE contact_requests ADD COLUMN ...`) and returned in `GET /contacts/requests` and WebSocket `contact_request` events (`null` when absent).
+- Upgraded `POST /register` to issue canonical 6-character codes (`XXXXXX`, display format `XXX-XXX`) from the unambiguous alphabet (`23456789ABCDEFGHJKMNPQRSTUVWXYZ`) while preserving full backward compatibility with legacy 5-character accounts across all REST routes, `/blobs` headers, and WebSocket handlers.
 - Added `call:renegotiate` WebSocket frame (`callId`, server-stamped `from`, `sdpType: "offer" | "answer"`, `sdp`, `ts`) for pure in-memory mid-call SDP renegotiation between active call participants without storing or logging payloads.
 - Added `call:ice_restart` WebSocket frame (`callId`, server-stamped `from`, `sdp`, optional `sdpType`, `ts`) for active-call recovery during network transitions (e.g. Wi-Fi to 4G/5G), also never stored or logged.
 - Added per-user rate limiter (`CALL_SIGNAL_RATE_LIMIT_PER_MIN`, default `20/min`) covering combined `call:renegotiate` and `call:ice_restart` signaling frames.
 - Added `MAX_SDP_BYTES` (default `131072` bytes / 128 KiB) and increased WebSocket read limit to `max(MAX_MESSAGE_BYTES, MAX_SDP_BYTES) + 64 KiB` (minimum 192 KiB) so ~64 KiB+ video call SDPs pass cleanly including JSON escaping.
 
 ### Bug Fixes
-- None.
+- Fixed HTTP 400 `invalid_json` on `POST /contacts/request` when clients include optional `sender_name` or `sender_bio` fields (including `null`).
 
 ### Improvements
 - Increased `coturn` `max-bps` in `deploy/coturn/turnserver.conf` from `256000` (~2.0 Mbps) to `524288` bytes/sec (~4.2 Mbps per session) to meet the >=3 Mbps/user requirement for video calls over TURN relay, and documented `bps-capacity=0` and TCP/TLS relay fallback.
-- Extended unit/integration tests (`TestActiveCallRenegotiateICERestartAndLargeVideoSDP`) and two-client smoke test (`scripts/test_call.go`) to cover active-call renegotiation, ICE restart, 70 KiB video SDPs, spoofed `from` overwrite, participant/active-state authorization, and rate limiting.
+- Added automated tests covering `internal/auth` code generation/validation, idempotent v1.1.0 SQLite migration preserving 5-char accounts, UTF-8 rune truncation, `sender_name`/`sender_bio` REST + WebSocket delivery, 6-char/hyphenated/legacy 5-char E2E flows, invalid code 400 `invalid_code` rejections, and `TestActiveCallRenegotiateICERestartAndLargeVideoSDP` (70 KiB video SDPs, authorization, spoofed `from` overwrite, rate limiting).
 
 ### Architectural Changes
+- Separated `store.BlockedEntry` from `store.ContactRequestEntry` so `GET /contacts/blocked` retains its clean `{code, created_at}` schema.
 - Added `activeCallPeer` validation helper ensuring active-call frames only relay when `callId` exists, the call state is `"active"`, and the authenticated sender is one of the two participants.
 
 ### Compatibility Changes
-- Fully backward compatible with `1.0.0` and `1.1.0` HTTP and WebSocket APIs. All existing frames (`call_invite`, `call_ringing`, `call_accept`, `call_reject`, `call_busy`, `call_cancel`, `call_end`, `ice_candidate`, `call_missed`, `missed_call`, `event_ack`) remain unchanged.
+- Fully backward compatible with `1.0.0` and `1.1.0` databases (legacy 5-char codes remain untouched), HTTP endpoints, and WebSocket APIs. All existing frames (`call_invite`, `call_ringing`, `call_accept`, `call_reject`, `call_busy`, `call_cancel`, `call_end`, `ice_candidate`, `call_missed`, `missed_call`, `event_ack`) remain unchanged.
 
 ### Known Limitations
 - Go toolchain is not installed in the generation environment; verify final compilation and tests through GitHub Actions or a local Go 1.26.0 toolchain.

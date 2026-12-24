@@ -13,8 +13,8 @@ RelayServer is a lightweight, single-binary Go backend for a small private messe
 ### Feature Status
 - **Implemented:**
   - Single static Go binary (`CGO_ENABLED=0`) with pure-Go SQLite (`modernc.org/sqlite`, WAL mode, low-memory pragmas).
-  - User registration (`POST /register`) with random unambiguous 5-char code (excludes `O, 0, I, 1, L`), SHA-256 hashed auth token, Ed25519/X25519 public key storage, and per-IP rate limiting.
-  - Contact request, acceptance, rejection, listing, deletion, and bidirectional blocking with uniform anti-enumeration responses.
+  - User registration (`POST /register`) with random unambiguous 6-char canonical code (`XXXXXX`, display format `XXX-XXX`, excluding `O, 0, I, 1, L`; full backward compatibility with legacy 5-char codes), SHA-256 hashed auth token, Ed25519/X25519 public key storage, and per-IP rate limiting.
+  - Contact request (with optional recipient-scoped `sender_name` / `sender_bio`), acceptance, rejection, listing, deletion, and bidirectional blocking with uniform anti-enumeration responses.
   - Authorized public key lookup (`GET /users/{code}/keys`).
   - Persistent WebSocket (`/ws`) with Bearer token auth, presence snapshots/updates, protocol & JSON ping/pong, encrypted message queue with deduplication and ack-to-delete, and WebRTC voice/video call signaling (`call_invite`, `call_ringing`, `call_accept`, `call_reject`, `call_busy`, `call_cancel`, `call_end`, `ice_candidate`, plus v1.2.0 active-call `call:renegotiate` and `call:ice_restart` with rate limiting and 128 KiB SDP limit).
   - Offline and 30-second unanswered call handling emitting `call_missed` to the caller and persisting `missed_call` for the callee.
@@ -109,8 +109,8 @@ Recommended default: **Apache License 2.0** (see `LICENSE`). All Go dependencies
 ### وضعیت قابلیت‌ها
 - **پیاده‌سازی‌شده:**
   - تک‌باینری ایستا بدون cgo با پایگاه‌داده SQLite (`modernc.org/sqlite` در حالت WAL با مصرف رم پایین).
-  - ثبت‌نام کاربر (`POST /register`) با کد ۵ حرفی تصادفی بدون حروف مبهم (`O, 0, I, 1, L`)، ذخیره فقط هش SHA-256 توکن، ذخیره کلیدهای عمومی Ed25519 و X25519، و محدودیت نرخ بر اساس IP.
-  - مدیریت کامل مخاطبین (ارسال درخواست، تأیید، رد، لیست، حذف، بلاک/آنبلاک) با پاسخ یکنواخت برای جلوگیری از حدس کد.
+  - ثبت‌نام کاربر (`POST /register`) با کد ۶ حرفی تصادفی (`XXXXXX` / نمایش `XXX-XXX` بدون حروف مبهم `O, 0, I, 1, L` و سازگاری کامل با کدهای ۵ حرفی قدیمی)، ذخیره فقط هش SHA-256 توکن، ذخیره کلیدهای عمومی Ed25519 و X25519، و محدودیت نرخ بر اساس IP.
+  - مدیریت کامل مخاطبین (ارسال درخواست با `sender_name` و `sender_bio` اختیاری، تأیید، رد، لیست، حذف، بلاک/آنبلاک) با پاسخ یکنواخت برای جلوگیری از حدس کد.
   - دریافت کلیدهای عمومی فقط برای مخاطبان تأییدشده (`GET /users/{code}/keys`).
   - کانال دائمی WebSocket (`/ws`) شامل صف پیام رمزشده با ack و حذف، حضور آنلاین/آفلاین، ping/pong، سیگنالینگ کامل تماس WebRTC صوتی/تصویری (تا ۱۲۸ کیلوبایت SDP)، و فریم‌های جدید `call:renegotiate` و `call:ice_restart` ویژه تماس‌های فعال با rate-limit اختصاصی و بدون ذخیره/لاگ SDP.
   - تشخیص آفلاین بودن گیرنده یا عدم پاسخ در ۳۰ ثانیه: اعلام `call_missed` به تماس‌گیرنده و ذخیره رویداد `missed_call` برای گیرنده.
